@@ -6,6 +6,18 @@ use std::f32::consts::PI;
 const FFT_SIZE: usize = 2048;
 const HOP_SIZE: usize = 512; // 75% overlap with Hann window => constant overlap-add
 const NUM_BINS: usize = FFT_SIZE / 2 + 1;
+pub const DISPLAY_SPECTRUM_BANDS: usize = 48;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoiseProfileMeta {
+    /// Overall measured room noise floor in dBFS (e.g. -52.4).
+    pub noise_floor_db: f32,
+    /// 48 logarithmically spaced frequency bands (60 Hz .. 16 kHz) normalized to [0.0, 1.0] for UI visualization.
+    pub spectrum_bands: Vec<f32>,
+    /// Unix timestamp in seconds when this profile was captured.
+    pub captured_at: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +30,9 @@ pub struct DenoiseSettings {
     /// Optional learned room/mic noise spectrum (1025 power bins). When None, auto-estimates from quiet frames.
     #[serde(default)]
     pub noise_profile: Option<Vec<f32>>,
+    /// Compact visual summary of the captured noise profile so the UI can display real spectrum feedback.
+    #[serde(default)]
+    pub profile_meta: Option<NoiseProfileMeta>,
 }
 
 impl Default for DenoiseSettings {
@@ -27,7 +42,65 @@ impl Default for DenoiseSettings {
             strength: 0.55,
             high_pass_enabled: true,
             noise_profile: None,
+            profile_meta: None,
         }
+    }
+}
+
+/// Builds a 48-band logarithmic visual spectrum (60 Hz .. 16 kHz) and RMS dBFS readout
+/// from a captured silence buffer and its 1025-bin power profile.
+pub fn summarize_noise_profile(
+    samples: &[f32],
+    profile_bins: &[f32],
+    sample_rate: u32,
+    captured_at: u64,
+) -> NoiseProfileMeta {
+    let rms = if samples.is_empty() {
+        0.0
+    } else {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    };
+    let noise_floor_db = if rms > 1e-6 {
+        (20.0 * rms.log10()).clamp(-96.0, 0.0)
+    } else {
+        -96.0
+    };
+
+    let f_min = 60.0_f32;
+    let f_max = 16_000.0_f32.min(sample_rate as f32 * 0.48);
+    let log_ratio = (f_max / f_min).ln();
+    let bin_hz = sample_rate as f32 / FFT_SIZE as f32;
+    // Hann window coherent power normalization for 2048-pt FFT
+    let pow_norm = (FFT_SIZE as f32 * 0.5).powi(2);
+
+    let mut spectrum_bands = Vec::with_capacity(DISPLAY_SPECTRUM_BANDS);
+    for b in 0..DISPLAY_SPECTRUM_BANDS {
+        let f0 = f_min * (log_ratio * (b as f32 / DISPLAY_SPECTRUM_BANDS as f32)).exp();
+        let f1 = f_min * (log_ratio * ((b + 1) as f32 / DISPLAY_SPECTRUM_BANDS as f32)).exp();
+        let k0 = ((f0 / bin_hz).floor() as usize).clamp(1, profile_bins.len().saturating_sub(1));
+        let k1 = ((f1 / bin_hz).ceil() as usize)
+            .max(k0 + 1)
+            .min(profile_bins.len());
+
+        let mut sum = 0.0_f32;
+        for &p in &profile_bins[k0..k1] {
+            sum += p;
+        }
+        let avg_pow = sum / (k1 - k0).max(1) as f32;
+        let db = if avg_pow > 1e-16 {
+            10.0 * (avg_pow / pow_norm).log10()
+        } else {
+            -110.0
+        };
+        // Map [-100 dB .. -25 dB] -> [0.0 .. 1.0] for readable visual height
+        let norm = ((db + 100.0) / 75.0).clamp(0.0, 1.0);
+        spectrum_bands.push((norm * 1000.0).round() / 1000.0);
+    }
+
+    NoiseProfileMeta {
+        noise_floor_db: (noise_floor_db * 10.0).round() / 10.0,
+        spectrum_bands,
+        captured_at,
     }
 }
 
@@ -314,6 +387,7 @@ mod tests {
             strength: 0.75,
             high_pass_enabled: true,
             noise_profile: Some(profile),
+            profile_meta: None,
         };
         let cleaned = denoise_audio(&signal, sr as u32, &settings);
 

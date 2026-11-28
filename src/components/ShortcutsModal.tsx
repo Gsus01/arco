@@ -24,6 +24,8 @@ const SHORTCUT_GROUPS = [
       { keys: ["1 – 9"], desc: "Ir a la pista 1..9" },
       { keys: ["M"], desc: "Silenciar (Mute) la pista seleccionada" },
       { keys: ["S"], desc: "Solo en la pista seleccionada" },
+      { keys: ["E"], desc: "Abrir / cerrar panel de Efectos" },
+      { keys: ["B"], desc: "Bypass global de FX (comparar A/B)" },
       { keys: ["N"], desc: "Añadir nueva pista" },
       { keys: ["?"], desc: "Mostrar / ocultar atajos" },
     ],

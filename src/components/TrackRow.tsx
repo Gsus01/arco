@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Circle, MoreHorizontal, Trash2, Volume2 } from "lucide-react";
 import type { Track } from "../types";
+import { trackHasCustomFx } from "./fx/FxInspector";
 import { PanKnob } from "./PanKnob";
 import { WaveformCanvas } from "./WaveformCanvas";
 
@@ -19,6 +20,7 @@ interface TrackRowProps {
   bpm: number;
   beatsPerBar: number;
   onSelect: () => void;
+  onOpenTrackFx: () => void;
   onRecordToggle: () => void;
   onUpdate: (patch: {
     name?: string;
@@ -56,6 +58,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   bpm,
   beatsPerBar,
   onSelect,
+  onOpenTrackFx,
   onRecordToggle,
   onUpdate,
   onDeleteTrack,
@@ -286,6 +289,21 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 {Math.round(track.offsetMs)}ms
               </span>
             )}
+
+            <button
+              className={`track-fx-pill ${trackHasCustomFx(track) ? "custom" : ""}`}
+              onClick={() => {
+                onSelect();
+                onOpenTrackFx();
+              }}
+              title={
+                trackHasCustomFx(track)
+                  ? "Esta pista tiene efectos propios (clic para editar)"
+                  : "Editar efectos de esta pista"
+              }
+            >
+              FX
+            </button>
           </div>
         </div>
       </div>

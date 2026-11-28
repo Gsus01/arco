@@ -28,6 +28,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_workspace_state,
+            commands::set_selected_track,
             commands::list_devices,
             commands::set_audio_config,
             commands::create_project,

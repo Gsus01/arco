@@ -7,6 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::audio::denoise::{denoise_audio, DenoiseSettings};
+use crate::audio::fx::compressor::{CompressorSettings, SoftCompressor};
+use crate::audio::fx::eq::{EqSettings, ThreeBandEq};
+use crate::audio::fx::TrackFxConfig;
 use crate::audio::resample_linear;
 use crate::audio::reverb::{ReverbSettings, StereoReverb};
 
@@ -36,6 +39,8 @@ pub struct Track {
     pub solo: bool,
     /// Non-destructive per-track fine timing nudge in milliseconds.
     pub offset_ms: f32,
+    #[serde(default)]
+    pub fx: TrackFxConfig,
     pub takes: Vec<Take>,
     pub active_take_id: Option<String>,
 }
@@ -55,9 +60,15 @@ pub struct Project {
     pub metronome_enabled: bool,
     pub metronome_volume: f32,
     #[serde(default)]
+    pub fx_bypass: bool,
+    #[serde(default)]
     pub reverb: ReverbSettings,
     #[serde(default)]
     pub denoise: DenoiseSettings,
+    #[serde(default)]
+    pub master_eq: EqSettings,
+    #[serde(default)]
+    pub master_compressor: CompressorSettings,
     pub tracks: Vec<Track>,
 }
 
@@ -95,6 +106,7 @@ pub fn default_project(name: &str) -> Project {
             muted: false,
             solo: false,
             offset_ms: 0.0,
+            fx: TrackFxConfig::default(),
             takes: Vec::new(),
             active_take_id: None,
         })
@@ -112,8 +124,11 @@ pub fn default_project(name: &str) -> Project {
         pre_delay_secs: 2,
         metronome_enabled: true,
         metronome_volume: 0.7,
+        fx_bypass: false,
         reverb: ReverbSettings::default(),
         denoise: DenoiseSettings::default(),
+        master_eq: EqSettings::default(),
+        master_compressor: CompressorSettings::default(),
         tracks,
     }
 }
@@ -335,24 +350,48 @@ where
 
     for (idx, (track, wav_path)) in audible_tracks.into_iter().enumerate() {
         let base_p = 0.08 + (idx as f32 / total_tracks as f32) * 0.42;
-        if project.denoise.enabled {
+        let effective_denoise = track
+            .fx
+            .denoise_override
+            .as_ref()
+            .unwrap_or(&project.denoise);
+        let apply_dn = !project.fx_bypass && effective_denoise.enabled;
+
+        if apply_dn {
             on_progress(
                 base_p,
-                &format!("Limpiando ruido en {} ({}/{})...", track.name, idx + 1, total_tracks),
+                &format!("Reduciendo ruido en {} ({}/{})...", track.name, idx + 1, total_tracks),
             );
         } else {
             on_progress(
                 base_p,
-                &format!("Leyendo {} ({}/{})...", track.name, idx + 1, total_tracks),
+                &format!("Procesando {} ({}/{})...", track.name, idx + 1, total_tracks),
             );
         }
 
         let raw_samples = read_wav_mono(&wav_path, sr)?;
-        let samples = if project.denoise.enabled {
-            denoise_audio(&raw_samples, sr, &project.denoise)
+        let mut samples = if apply_dn {
+            denoise_audio(&raw_samples, sr, effective_denoise)
         } else {
             raw_samples
         };
+
+        // Per-track real-time chain (EQ -> Compressor)
+        if !project.fx_bypass {
+            if track.fx.eq.enabled {
+                let mut eq = ThreeBandEq::new(sr);
+                for s in &mut samples {
+                    *s = eq.process(*s, track.fx.eq);
+                }
+            }
+            if track.fx.compressor.enabled {
+                let mut comp = SoftCompressor::new(sr);
+                for s in &mut samples {
+                    *s = comp.process(*s, track.fx.compressor);
+                }
+            }
+        }
+
         let offset_samples = ((track.offset_ms as f64 / 1000.0) * sr as f64).round() as i64;
         let end = (samples.len() as i64 + offset_samples).max(0) as usize;
         if end > max_end {
@@ -367,8 +406,8 @@ where
 
     on_progress(0.55, "Mezclando pistas...");
 
-    // Add natural decay tail when room reverb is enabled so the last note rings out smoothly
-    let tail_samples = if project.reverb.enabled && project.reverb.mix > 0.001 {
+    let use_reverb = !project.fx_bypass && project.reverb.enabled && project.reverb.mix > 0.001;
+    let tail_samples = if use_reverb {
         (sr as f32 * 2.5) as usize
     } else {
         0
@@ -377,33 +416,73 @@ where
 
     let mut left = vec![0.0_f32; total_len];
     let mut right = vec![0.0_f32; total_len];
+    let mut rev_send_l = if use_reverb {
+        vec![0.0_f32; total_len]
+    } else {
+        Vec::new()
+    };
+    let mut rev_send_r = if use_reverb {
+        vec![0.0_f32; total_len]
+    } else {
+        Vec::new()
+    };
 
     for (track, samples, offset_samples) in &active_buffers {
         let (gl, gr) = pan_gains(track.pan);
         let gain_l = track.gain * gl;
         let gain_r = track.gain * gr;
+        let send = track.fx.reverb_send.clamp(0.0, 1.5);
 
         for (i, &s) in samples.iter().enumerate() {
             let dst = i as i64 + *offset_samples;
             if dst >= 0 && (dst as usize) < total_len {
                 let idx = dst as usize;
-                left[idx] += s * gain_l;
-                right[idx] += s * gain_r;
+                let tl = s * gain_l;
+                let tr = s * gain_r;
+                left[idx] += tl;
+                right[idx] += tr;
+                if use_reverb && send > 0.001 {
+                    rev_send_l[idx] += tl * send;
+                    rev_send_r[idx] += tr * send;
+                }
             }
         }
     }
 
-    if project.reverb.enabled && project.reverb.mix > 0.001 {
+    if use_reverb {
         on_progress(0.62, "Aplicando reverb de sala...");
         let mut reverb = StereoReverb::new(sr);
+        let wet = project.reverb.mix.clamp(0.0, 0.75);
+        let dry_scale = 1.0 - wet * 0.30;
+        let wet_scale = wet * 1.65;
         let step_notify = (total_len / 8).max(1);
         for i in 0..total_len {
-            let (rl, rr) = reverb.process_stereo(left[i], right[i], project.reverb);
-            left[i] = rl;
-            right[i] = rr;
+            let (wl, wr) = reverb.process_wet_only(rev_send_l[i], rev_send_r[i], project.reverb);
+            left[i] = left[i] * dry_scale + wl * wet_scale;
+            right[i] = right[i] * dry_scale + wr * wet_scale;
             if i > 0 && i % step_notify == 0 {
                 let frac = i as f32 / total_len as f32;
-                on_progress(0.62 + frac * 0.24, "Aplicando reverb de sala...");
+                on_progress(0.62 + frac * 0.22, "Aplicando reverb de sala...");
+            }
+        }
+    }
+
+    // Master EQ + Master Compressor
+    if !project.fx_bypass {
+        if project.master_eq.enabled {
+            let mut eq_l = ThreeBandEq::new(sr);
+            let mut eq_r = ThreeBandEq::new(sr);
+            for i in 0..total_len {
+                left[i] = eq_l.process(left[i], project.master_eq);
+                right[i] = eq_r.process(right[i], project.master_eq);
+            }
+        }
+        if project.master_compressor.enabled {
+            let mut comp_l = SoftCompressor::new(sr);
+            let mut comp_r = SoftCompressor::new(sr);
+            for i in 0..total_len {
+                left[i] = comp_l.process(left[i], project.master_compressor);
+                right[i] = comp_r.process(right[i], project.master_compressor);
             }
         }
     }

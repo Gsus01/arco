@@ -19,9 +19,14 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { api } from "./api";
+import { api, type ProjectSettingsPatch, type TrackFxPatch } from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
 import { ExportModal } from "./components/ExportModal";
+import {
+  FxInspector,
+  trackHasCustomFx,
+  type FxScope,
+} from "./components/fx/FxInspector";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TimelineRuler } from "./components/TimelineRuler";
 import { TrackRow } from "./components/TrackRow";
@@ -53,17 +58,15 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   inputPeak: 0,
   inputRms: 0,
   inputClip: false,
+  outputPeakL: 0,
+  outputPeakR: 0,
+  trackGrDb: 0,
+  masterGrDb: 0,
   recordingTrackId: null,
   recordingDurationSecs: 0,
   recordingPeaks: [],
   totalDurationSecs: 0,
 };
-
-const REVERB_PRESETS = [
-  { id: "studio", label: "Estudio", mix: 0.16, roomSize: 0.38, damping: 0.65 },
-  { id: "chamber", label: "Cámara", mix: 0.24, roomSize: 0.58, damping: 0.55 },
-  { id: "hall", label: "Auditorio", mix: 0.34, roomSize: 0.78, damping: 0.44 },
-];
 
 function formatTime(secs: number): string {
   const neg = secs < 0;
@@ -95,7 +98,7 @@ function MetronomeIcon({ size = 15 }: { size?: number }) {
   );
 }
 
-type OpenPopover = "metronome" | "audio" | "fx" | null;
+type OpenPopover = "metronome" | "audio" | null;
 
 interface SavingTakeState {
   trackId: string;
@@ -119,7 +122,8 @@ export default function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-  const [capturingNoise, setCapturingNoise] = useState(false);
+  const [showFxInspector, setShowFxInspector] = useState(false);
+  const [fxScope, setFxScope] = useState<FxScope>("global");
   const [processingDenoise, setProcessingDenoise] = useState(false);
   const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
   const [showCalibration, setShowCalibration] = useState(false);
@@ -129,11 +133,14 @@ export default function App() {
 
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
   const audioAnchorRef = useRef<HTMLDivElement | null>(null);
-  const fxAnchorRef = useRef<HTMLDivElement | null>(null);
   const denoiseTimerRef = useRef<number | null>(null);
   const denoiseReqIdRef = useRef<number>(0);
   const tapTimesRef = useRef<number[]>([]);
   const lastLiveRecRef = useRef<SavingTakeState | null>(null);
+
+  useEffect(() => {
+    void api.setSelectedTrack(selectedTrackId);
+  }, [selectedTrackId]);
 
   const flashStatus = useCallback((msg: string) => {
     setStatusMessage(msg);
@@ -176,13 +183,6 @@ export default function App() {
         openPopover === "audio" &&
         audioAnchorRef.current &&
         !audioAnchorRef.current.contains(target)
-      ) {
-        setOpenPopover(null);
-      }
-      if (
-        openPopover === "fx" &&
-        fxAnchorRef.current &&
-        !fxAnchorRef.current.contains(target)
       ) {
         setOpenPopover(null);
       }
@@ -257,7 +257,7 @@ export default function App() {
   ]);
 
   const handleUpdateProject = useCallback(
-    async (patch: Parameters<typeof api.updateProjectSettings>[0]) => {
+    async (patch: ProjectSettingsPatch) => {
       const isDenoise = Boolean(patch.denoise);
       let reqId = 0;
       if (isDenoise) {
@@ -280,27 +280,76 @@ export default function App() {
     [flashStatus]
   );
 
+  const handleUpdateTrackFx = useCallback(
+    async (trackId: string, fx: TrackFxPatch) => {
+      const isDenoise = fx.denoiseOverride !== undefined || fx.resetAll === true;
+      let reqId = 0;
+      if (isDenoise) {
+        reqId = ++denoiseReqIdRef.current;
+        setProcessingDenoise(true);
+      }
+      try {
+        const updated = await api.updateTrack(trackId, { fx });
+        if (!isDenoise || reqId === denoiseReqIdRef.current) {
+          setProject(updated);
+        }
+      } catch (e) {
+        flashStatus(`Error actualizando efectos de pista: ${e}`);
+      } finally {
+        if (isDenoise && reqId === denoiseReqIdRef.current) {
+          setProcessingDenoise(false);
+        }
+      }
+    },
+    [flashStatus]
+  );
+
   const handleDenoiseStrengthChange = useCallback(
-    (strength: number) => {
-      setProject((prev) =>
-        prev
-          ? {
-              ...prev,
-              denoise: { ...prev.denoise, enabled: true, strength },
-            }
-          : prev
-      );
+    (strength: number, trackId?: string | null) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        if (!trackId) {
+          return {
+            ...prev,
+            denoise: { ...prev.denoise, enabled: true, strength },
+          };
+        }
+        return {
+          ...prev,
+          tracks: prev.tracks.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  fx: {
+                    ...t.fx,
+                    denoiseOverride: {
+                      ...(t.fx.denoiseOverride ?? prev.denoise),
+                      enabled: true,
+                      strength,
+                    },
+                  },
+                }
+              : t
+          ),
+        };
+      });
       if (denoiseTimerRef.current !== null) {
         window.clearTimeout(denoiseTimerRef.current);
       }
       denoiseTimerRef.current = window.setTimeout(() => {
         denoiseTimerRef.current = null;
-        void handleUpdateProject({
-          denoise: { enabled: true, strength },
-        });
+        if (trackId) {
+          void handleUpdateTrackFx(trackId, {
+            denoiseOverride: { enabled: true, strength },
+          });
+        } else {
+          void handleUpdateProject({
+            denoise: { enabled: true, strength },
+          });
+        }
       }, 140);
     },
-    [handleUpdateProject]
+    [handleUpdateProject, handleUpdateTrackFx]
   );
 
   const handleTapTempo = useCallback(() => {
@@ -322,20 +371,41 @@ export default function App() {
     }
   }, [handleUpdateProject]);
 
-  const handleCaptureNoiseProfile = useCallback(async () => {
-    if (isRecordingSession || capturingNoise) return;
-    setCapturingNoise(true);
-    flashStatus("Analizando ruido de fondo (2 s de silencio)...");
-    try {
-      const updated = await api.captureNoiseProfile();
-      setProject(updated);
-      flashStatus("Perfil de ruido guardado.");
-    } catch (e) {
-      flashStatus(`Error capturando ruido: ${e}`);
-    } finally {
-      setCapturingNoise(false);
-    }
-  }, [isRecordingSession, capturingNoise, flashStatus]);
+  const handleCaptureNoiseProfile = useCallback(
+    async (trackId?: string | null) => {
+      if (isRecordingSession) return;
+      flashStatus("Analizando silencio (2 s)...");
+      try {
+        const updated = await api.captureNoiseProfile(trackId ?? null);
+        setProject(updated);
+        const floor = trackId
+          ? updated.tracks.find((t) => t.id === trackId)?.fx.denoiseOverride
+              ?.profileMeta?.noiseFloorDb
+          : updated.denoise.profileMeta?.noiseFloorDb;
+        flashStatus(
+          floor !== undefined
+            ? `Perfil de ruido guardado (suelo ${floor.toFixed(1)} dBFS).`
+            : "Perfil de ruido guardado."
+        );
+      } catch (e) {
+        flashStatus(`Error capturando perfil: ${e}`);
+      }
+    },
+    [isRecordingSession, flashStatus]
+  );
+
+  const handleClearNoiseProfile = useCallback(
+    async (trackId?: string | null) => {
+      try {
+        const updated = await api.clearNoiseProfile(trackId ?? null);
+        setProject(updated);
+        flashStatus("Perfil restablecido a automático.");
+      } catch (e) {
+        flashStatus(`Error restableciendo perfil: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
 
   const handleAddTrack = useCallback(async () => {
     if (isRecordingSession) return;
@@ -514,6 +584,12 @@ export default function App() {
           e.preventDefault();
           void api.updateTrack(tr.id, { solo: !tr.solo }).then(setProject);
         }
+      } else if ((e.key === "e" || e.key === "E") && !e.ctrlKey) {
+        e.preventDefault();
+        setShowFxInspector((v) => !v);
+      } else if ((e.key === "b" || e.key === "B") && !e.ctrlKey && project) {
+        e.preventDefault();
+        void handleUpdateProject({ fxBypass: !project.fxBypass });
       } else if ((e.key === "n" || e.key === "N") && !e.ctrlKey) {
         e.preventDefault();
         void handleAddTrack();
@@ -970,273 +1046,31 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: FX + Mic VU & Audio + Shortcuts */}
+        {/* Right: FX Inspector Toggle + Mic VU & Audio + Shortcuts */}
         <div className="cb-right">
-          <div className="popover-anchor" ref={fxAnchorRef}>
-            <button
-              className={`fx-trigger-btn ${
-                project.reverb.enabled || project.denoise.enabled ? "fx-on" : ""
-              } ${openPopover === "fx" ? "open" : ""}`}
-              onClick={() => {
-                if (openPopover === "fx") {
-                  setOpenPopover(null);
-                } else {
-                  closePopovers();
-                  setOpenPopover("fx");
-                }
-              }}
-              title="Efectos"
-            >
-              <Sparkles size={13} />
-              <span>FX</span>
-              {(project.reverb.enabled || project.denoise.enabled) && (
-                <span className="fx-active-dot" />
-              )}
-            </button>
-
-            {openPopover === "fx" && (
-              <div className="popover-panel fx-popover">
-                <div className="popover-title">Efectos</div>
-
-                <div className="popover-section">
-                  <div className="popover-row">
-                    <span className="fx-heading">Reverb</span>
-                    <button
-                      className={`switch-pill ${project.reverb.enabled ? "on" : ""}`}
-                      onClick={() =>
-                        handleUpdateProject({
-                          reverb: {
-                            ...project.reverb,
-                            enabled: !project.reverb.enabled,
-                          },
-                        })
-                      }
-                    >
-                      {project.reverb.enabled ? "ON" : "OFF"}
-                    </button>
-                  </div>
-
-                  <div className="preset-row">
-                    {REVERB_PRESETS.map((preset) => {
-                      const isMatch =
-                        project.reverb.enabled &&
-                        Math.abs(project.reverb.roomSize - preset.roomSize) < 0.04 &&
-                        Math.abs(project.reverb.mix - preset.mix) < 0.04;
-                      return (
-                        <button
-                          key={preset.id}
-                          className={`preset-chip ${isMatch ? "active" : ""}`}
-                          onClick={() =>
-                            handleUpdateProject({
-                              reverb: {
-                                enabled: true,
-                                mix: preset.mix,
-                                roomSize: preset.roomSize,
-                                damping: preset.damping,
-                              },
-                            })
-                          }
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <label className="popover-row">
-                    <span>Mezcla</span>
-                    <div className="popover-slider-wrap">
-                      <input
-                        type="range"
-                        className="studio-fader"
-                        min={0}
-                        max={0.65}
-                        step={0.01}
-                        value={project.reverb.mix}
-                        onChange={(e) =>
-                          handleUpdateProject({
-                            reverb: {
-                              ...project.reverb,
-                              enabled: true,
-                              mix: parseFloat(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                      <span className="popover-val">
-                        {Math.round(project.reverb.mix * 100)}%
-                      </span>
-                    </div>
-                  </label>
-
-                  <label className="popover-row">
-                    <span>Tamaño</span>
-                    <div className="popover-slider-wrap">
-                      <input
-                        type="range"
-                        className="studio-fader"
-                        min={0.15}
-                        max={0.92}
-                        step={0.01}
-                        value={project.reverb.roomSize}
-                        onChange={(e) =>
-                          handleUpdateProject({
-                            reverb: {
-                              ...project.reverb,
-                              enabled: true,
-                              roomSize: parseFloat(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                      <span className="popover-val">
-                        {Math.round(project.reverb.roomSize * 100)}%
-                      </span>
-                    </div>
-                  </label>
-
-                  <label className="popover-row">
-                    <span>Calidez</span>
-                    <div className="popover-slider-wrap">
-                      <input
-                        type="range"
-                        className="studio-fader"
-                        min={0.05}
-                        max={0.9}
-                        step={0.01}
-                        value={project.reverb.damping}
-                        onChange={(e) =>
-                          handleUpdateProject({
-                            reverb: {
-                              ...project.reverb,
-                              enabled: true,
-                              damping: parseFloat(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                      <span className="popover-val">
-                        {Math.round(project.reverb.damping * 100)}%
-                      </span>
-                    </div>
-                  </label>
-                </div>
-
-                <div className="popover-section">
-                  <div className="popover-row">
-                    <span className="fx-heading">
-                      Reducción de ruido
-                      {processingDenoise && (
-                        <span className="fx-busy-tag">Aplicando...</span>
-                      )}
-                    </span>
-                    <button
-                      className={`switch-pill ${project.denoise.enabled ? "on" : ""}`}
-                      onClick={() => {
-                        const nextEnabled = !project.denoise.enabled;
-                        setProject((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                denoise: { ...prev.denoise, enabled: nextEnabled },
-                              }
-                            : prev
-                        );
-                        void handleUpdateProject({
-                          denoise: { enabled: nextEnabled },
-                        });
-                      }}
-                    >
-                      {project.denoise.enabled ? "ON" : "OFF"}
-                    </button>
-                  </div>
-
-                  <label className="popover-row">
-                    <span>Intensidad</span>
-                    <div className="popover-slider-wrap">
-                      <input
-                        type="range"
-                        className="studio-fader"
-                        min={0.1}
-                        max={1.0}
-                        step={0.05}
-                        value={project.denoise.strength}
-                        onChange={(e) =>
-                          handleDenoiseStrengthChange(parseFloat(e.target.value))
-                        }
-                      />
-                      <span className="popover-val">
-                        {Math.round(project.denoise.strength * 100)}%
-                      </span>
-                    </div>
-                  </label>
-
-                  <div className="popover-row">
-                    <span>Paso alto 150 Hz</span>
-                    <button
-                      className={`switch-pill ${
-                        project.denoise.highPassEnabled ? "on" : ""
-                      }`}
-                      onClick={() => {
-                        const nextHp = !project.denoise.highPassEnabled;
-                        setProject((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                denoise: {
-                                  ...prev.denoise,
-                                  highPassEnabled: nextHp,
-                                },
-                              }
-                            : prev
-                        );
-                        void handleUpdateProject({
-                          denoise: { highPassEnabled: nextHp },
-                        });
-                      }}
-                    >
-                      {project.denoise.highPassEnabled ? "ON" : "OFF"}
-                    </button>
-                  </div>
-
-                  <div className="noise-profile-row">
-                    <span className="popover-hint">
-                      {project.denoise.noiseProfile &&
-                      project.denoise.noiseProfile.length > 0
-                        ? "Perfil de sala activo."
-                        : "Perfil automático."}
-                    </span>
-                    {project.denoise.noiseProfile &&
-                      project.denoise.noiseProfile.length > 0 && (
-                        <button
-                          className="link-reset-btn"
-                          onClick={async () => {
-                            const updated = await api.clearNoiseProfile();
-                            setProject(updated);
-                            flashStatus("Perfil restablecido a automático.");
-                          }}
-                        >
-                          Restablecer
-                        </button>
-                      )}
-                  </div>
-
-                  <button
-                    className="btn-calibrate-full"
-                    disabled={isRecordingSession || capturingNoise}
-                    onClick={handleCaptureNoiseProfile}
-                  >
-                    <Mic size={13} />
-                    <span>
-                      {capturingNoise
-                        ? "Analizando silencio (2 s)..."
-                        : "Capturar perfil de ruido (2 s)"}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          {(() => {
+            const anyFxOn =
+              project.reverb.enabled ||
+              project.denoise.enabled ||
+              project.masterEq.enabled ||
+              project.masterCompressor.enabled ||
+              project.tracks.some(trackHasCustomFx);
+            return (
+              <button
+                className={`fx-trigger-btn ${
+                  project.fxBypass ? "fx-bypassed" : anyFxOn ? "fx-on" : ""
+                } ${showFxInspector ? "open" : ""}`}
+                onClick={() => setShowFxInspector((v) => !v)}
+                title="Panel de Efectos (E)"
+              >
+                <Sparkles size={13} />
+                <span>{project.fxBypass ? "FX (Bypass)" : "FX"}</span>
+                {anyFxOn && !project.fxBypass && (
+                  <span className="fx-active-dot" />
+                )}
+              </button>
+            );
+          })()}
 
           <div className="popover-anchor" ref={audioAnchorRef}>
             <div className="audio-pill">
@@ -1455,154 +1289,188 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace Stage (fixed geometry — floating recording HUD causes zero layout shift!) */}
-      <div className="workspace-stage">
-        <div className="timeline-header-row">
-          <div className="tracks-sidebar-head">
-            <span className="sidebar-count">
-              {project.tracks.length}{" "}
-              {project.tracks.length === 1 ? "pista" : "pistas"}
-            </span>
-          </div>
-          <div className="timeline-ruler-wrap">
-            <TimelineRuler
-              visibleDuration={visibleDuration}
-              playheadSecs={telemetry.playheadSecs}
-              bpm={project.bpm}
-              beatsPerBar={project.beatsPerBar}
-              isRecording={isRecordingSession}
-              onSeek={(secs) => api.seek(secs)}
-            />
-          </div>
-        </div>
-
-        <main className="arrangement-area">
-          {project.tracks.map((track, idx) => {
-            const isRecordingThis =
-              isRecordingSession && telemetry.recordingTrackId === track.id;
-            const isSavingThis = savingTake?.trackId === track.id;
-            return (
-              <TrackRow
-                key={track.id}
-                track={track}
-                index={idx}
-                accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
-                selected={selectedTrackId === track.id}
-                isRecordingThis={isRecordingThis}
-                isSavingThis={isSavingThis}
-                anyRecording={isRecordingSession || Boolean(savingTake)}
-                playheadSecs={telemetry.playheadSecs}
+      {/* Main Workspace Body: Arrangement + Optional Docked Right-Side FX Inspector */}
+      <div className="workspace-body">
+        <div className="workspace-stage">
+          <div className="timeline-header-row">
+            <div className="tracks-sidebar-head">
+              <span className="sidebar-count">
+                {project.tracks.length}{" "}
+                {project.tracks.length === 1 ? "pista" : "pistas"}
+              </span>
+            </div>
+            <div className="timeline-ruler-wrap">
+              <TimelineRuler
                 visibleDuration={visibleDuration}
-                recordingDurationSecs={
-                  isSavingThis
-                    ? savingTake.durationSecs
-                    : telemetry.recordingDurationSecs
-                }
-                recordingPeaks={
-                  isSavingThis
-                    ? savingTake.peaks
-                    : isRecordingThis
-                    ? telemetry.recordingPeaks
-                    : []
-                }
+                playheadSecs={telemetry.playheadSecs}
                 bpm={project.bpm}
                 beatsPerBar={project.beatsPerBar}
-                onSelect={() => setSelectedTrackId(track.id)}
-                onRecordToggle={() => handleStartOrStopRecord(track.id)}
-                onUpdate={async (patch) => {
-                  try {
-                    const updated = await api.updateTrack(track.id, patch);
-                    setProject(updated);
-                  } catch (e) {
-                    flashStatus(`Error actualizando pista: ${e}`);
-                  }
-                }}
-                onDeleteTrack={async () => {
-                  try {
-                    const updated = await api.deleteTrack(track.id);
-                    setProject(updated);
-                    if (selectedTrackId === track.id) {
-                      setSelectedTrackId(updated.tracks[0]?.id ?? null);
-                    }
-                  } catch (e) {
-                    flashStatus(`Error eliminando pista: ${e}`);
-                  }
-                }}
-                onDeleteTake={async (takeId) => {
-                  try {
-                    const updated = await api.deleteTake(track.id, takeId);
-                    setProject(updated);
-                  } catch (e) {
-                    flashStatus(`Error borrando toma: ${e}`);
-                  }
-                }}
+                isRecording={isRecordingSession}
                 onSeek={(secs) => api.seek(secs)}
               />
-            );
-          })}
-
-          {/* Natural docked Add Track row right below the tracks */}
-          <div className="add-track-row">
-            <button
-              className="add-track-dock-btn"
-              onClick={handleAddTrack}
-              disabled={isRecordingSession}
-              title="Añadir pista (N)"
-            >
-              <Plus size={14} />
-              <span>Añadir pista</span>
-            </button>
-            <div className="add-track-spacer" />
-          </div>
-        </main>
-
-        {/* Non-shifting Floating Recording HUD */}
-        {isRecordingSession && (
-          <div className={`rec-hud mode-${telemetry.mode}`}>
-            <div className="rec-hud-status">
-              {telemetry.mode === "preDelay" && (
-                <>
-                  <span className="rec-hud-tag">PREPÁRATE</span>
-                  <span className="rec-hud-val">
-                    {Math.ceil(telemetry.preDelayRemainingMs / 1000)} s
-                  </span>
-                </>
-              )}
-              {telemetry.mode === "countingIn" && (
-                <>
-                  <span className="rec-hud-tag">CUENTA ATRÁS</span>
-                  <span className="rec-hud-val">
-                    {telemetry.beat} / {project.beatsPerBar}
-                  </span>
-                </>
-              )}
-              {telemetry.mode === "recording" && (
-                <>
-                  <span className="rec-hud-dot" />
-                  <span className="rec-hud-tag">GRABANDO</span>
-                  <span className="rec-hud-val">
-                    {telemetry.bar}.{telemetry.beat} ·{" "}
-                    {formatTime(telemetry.recordingDurationSecs)}
-                  </span>
-                </>
-              )}
             </div>
+          </div>
 
-            <div className="rec-hud-actions">
+          <main className="arrangement-area">
+            {project.tracks.map((track, idx) => {
+              const isRecordingThis =
+                isRecordingSession && telemetry.recordingTrackId === track.id;
+              const isSavingThis = savingTake?.trackId === track.id;
+              return (
+                <TrackRow
+                  key={track.id}
+                  track={track}
+                  index={idx}
+                  accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
+                  selected={selectedTrackId === track.id}
+                  isRecordingThis={isRecordingThis}
+                  isSavingThis={isSavingThis}
+                  anyRecording={isRecordingSession || Boolean(savingTake)}
+                  playheadSecs={telemetry.playheadSecs}
+                  visibleDuration={visibleDuration}
+                  recordingDurationSecs={
+                    isSavingThis
+                      ? savingTake.durationSecs
+                      : telemetry.recordingDurationSecs
+                  }
+                  recordingPeaks={
+                    isSavingThis
+                      ? savingTake.peaks
+                      : isRecordingThis
+                      ? telemetry.recordingPeaks
+                      : []
+                  }
+                  bpm={project.bpm}
+                  beatsPerBar={project.beatsPerBar}
+                  onSelect={() => setSelectedTrackId(track.id)}
+                  onOpenTrackFx={() => {
+                    setSelectedTrackId(track.id);
+                    setFxScope("track");
+                    setShowFxInspector(true);
+                  }}
+                  onRecordToggle={() => handleStartOrStopRecord(track.id)}
+                  onUpdate={async (patch) => {
+                    try {
+                      const updated = await api.updateTrack(track.id, patch);
+                      setProject(updated);
+                    } catch (e) {
+                      flashStatus(`Error actualizando pista: ${e}`);
+                    }
+                  }}
+                  onDeleteTrack={async () => {
+                    try {
+                      const updated = await api.deleteTrack(track.id);
+                      setProject(updated);
+                      if (selectedTrackId === track.id) {
+                        setSelectedTrackId(updated.tracks[0]?.id ?? null);
+                      }
+                    } catch (e) {
+                      flashStatus(`Error eliminando pista: ${e}`);
+                    }
+                  }}
+                  onDeleteTake={async (takeId) => {
+                    try {
+                      const updated = await api.deleteTake(track.id, takeId);
+                      setProject(updated);
+                    } catch (e) {
+                      flashStatus(`Error borrando toma: ${e}`);
+                    }
+                  }}
+                  onSeek={(secs) => api.seek(secs)}
+                />
+              );
+            })}
+
+            {/* Natural docked Add Track row right below the tracks */}
+            <div className="add-track-row">
               <button
-                className="btn-save-take"
-                onClick={() => handleStartOrStopRecord()}
+                className="add-track-dock-btn"
+                onClick={handleAddTrack}
+                disabled={isRecordingSession}
+                title="Añadir pista (N)"
               >
-                <Square size={11} fill="currentColor" />
-                <span>Guardar</span>
+                <Plus size={14} />
+                <span>Añadir pista</span>
               </button>
-              <button className="btn-discard-take" onClick={handleDiscardRecord}>
-                <Trash2 size={12} />
-                <span>Descartar</span>
-              </button>
+              <div className="add-track-spacer" />
             </div>
-          </div>
-        )}
+          </main>
+
+          {/* Non-shifting Floating Recording HUD */}
+          {isRecordingSession && (
+            <div className={`rec-hud mode-${telemetry.mode}`}>
+              <div className="rec-hud-status">
+                {telemetry.mode === "preDelay" && (
+                  <>
+                    <span className="rec-hud-tag">PREPÁRATE</span>
+                    <span className="rec-hud-val">
+                      {Math.ceil(telemetry.preDelayRemainingMs / 1000)} s
+                    </span>
+                  </>
+                )}
+                {telemetry.mode === "countingIn" && (
+                  <>
+                    <span className="rec-hud-tag">CUENTA ATRÁS</span>
+                    <span className="rec-hud-val">
+                      {telemetry.beat} / {project.beatsPerBar}
+                    </span>
+                  </>
+                )}
+                {telemetry.mode === "recording" && (
+                  <>
+                    <span className="rec-hud-dot" />
+                    <span className="rec-hud-tag">GRABANDO</span>
+                    <span className="rec-hud-val">
+                      {telemetry.bar}.{telemetry.beat} ·{" "}
+                      {formatTime(telemetry.recordingDurationSecs)}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="rec-hud-actions">
+                <button
+                  className="btn-save-take"
+                  onClick={() => handleStartOrStopRecord()}
+                >
+                  <Square size={11} fill="currentColor" />
+                  <span>Guardar</span>
+                </button>
+                <button className="btn-discard-take" onClick={handleDiscardRecord}>
+                  <Trash2 size={12} />
+                  <span>Descartar</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {showFxInspector && (() => {
+          const selIdx = project.tracks.findIndex((t) => t.id === selectedTrackId);
+          const selectedTrack = selIdx >= 0 ? project.tracks[selIdx] : project.tracks[0] ?? null;
+          const selColor =
+            selIdx >= 0
+              ? TRACK_COLORS[selIdx % TRACK_COLORS.length]
+              : TRACK_COLORS[0];
+          return (
+            <FxInspector
+              project={project}
+              selectedTrack={selectedTrack}
+              selectedTrackColor={selColor}
+              scope={fxScope}
+              onScopeChange={setFxScope}
+              telemetry={telemetry}
+              isRecordingSession={isRecordingSession}
+              processingDenoise={processingDenoise}
+              onUpdateProject={handleUpdateProject}
+              onDenoiseStrengthChange={handleDenoiseStrengthChange}
+              onUpdateTrackFx={handleUpdateTrackFx}
+              onCaptureNoiseProfile={handleCaptureNoiseProfile}
+              onClearNoiseProfile={handleClearNoiseProfile}
+              onClose={() => setShowFxInspector(false)}
+            />
+          );
+        })()}
       </div>
 
       {/* Bottom Status Bar */}
@@ -1619,8 +1487,8 @@ export default function App() {
           <span><kbd>R</kbd> Grabar</span>
           <span><kbd>Enter</kbd> / <kbd>0</kbd> Inicio</span>
           <span><kbd>K</kbd> Metrónomo</span>
-          <span><kbd>M</kbd> Mute</span>
-          <span><kbd>S</kbd> Solo</span>
+          <span><kbd>E</kbd> Efectos</span>
+          <span><kbd>B</kbd> Bypass</span>
           <button className="shortcuts-link" onClick={() => setShowShortcuts(true)}>
             <kbd>?</kbd> Atajos
           </button>

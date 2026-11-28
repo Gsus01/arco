@@ -183,17 +183,30 @@ impl StereoReverb {
         if !settings.enabled || settings.mix <= 0.0001 {
             return (in_l, in_r);
         }
+        let (wet_l, wet_r) = self.process_wet_only(in_l, in_r, settings);
+        let wet = settings.mix.clamp(0.0, 0.75);
+        let dry = 1.0 - wet * 0.35;
+        (
+            (in_l * dry + wet_l * wet * 1.65).clamp(-1.5, 1.5),
+            (in_r * dry + wet_r * wet * 1.65).clamp(-1.5, 1.5),
+        )
+    }
+
+    /// Computes ONLY the stereo reverb wet reflection for an auxiliary send bus.
+    /// Enables per-track `reverb_send` amounts feeding one cohesive shared hall!
+    #[inline]
+    pub fn process_wet_only(&mut self, in_l: f32, in_r: f32, settings: ReverbSettings) -> (f32, f32) {
+        if !settings.enabled || settings.mix <= 0.0001 {
+            return (0.0, 0.0);
+        }
 
         let room = settings.room_size.clamp(0.1, 0.94);
         let damp = settings.damping.clamp(0.0, 0.92);
-        let wet = settings.mix.clamp(0.0, 0.75);
 
-        // Map user parameters to pleasant musical acoustic chamber ranges
         let feedback = 0.64 + room * 0.30; // [0.67 .. 0.922]
         let damp1 = damp * 0.55;
         let damp2 = 1.0 - damp1;
 
-        // Mono-summed pre-delayed excitation with gentle stereo width
         let mono = (in_l + in_r) * 0.5 * 0.018;
         let exc_l = self.pre_delay_l.process(mono + (in_l - in_r) * 0.004);
         let exc_r = self.pre_delay_r.process(mono - (in_l - in_r) * 0.004);
@@ -214,15 +227,9 @@ impl StereoReverb {
             out_r = a.process(out_r);
         }
 
-        // Cross-blend for natural stereo hall image
         let wet_l = out_l * 0.85 + out_r * 0.15;
         let wet_r = out_r * 0.85 + out_l * 0.15;
-
-        let dry = 1.0 - wet * 0.35;
-        (
-            (in_l * dry + wet_l * wet * 1.65).clamp(-1.5, 1.5),
-            (in_r * dry + wet_r * wet * 1.65).clamp(-1.5, 1.5),
-        )
+        (wet_l, wet_r)
     }
 }
 

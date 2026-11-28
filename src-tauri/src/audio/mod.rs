@@ -1,6 +1,7 @@
 pub mod calibration;
 pub mod denoise;
 pub mod engine;
+pub mod fx;
 pub mod reverb;
 #[cfg(windows)]
 pub mod win_capture;

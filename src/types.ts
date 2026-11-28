@@ -29,16 +29,17 @@ export interface Take {
   createdAt: number;
 }
 
-export interface Track {
-  id: string;
-  name: string;
-  gain: number;
-  pan: number;
-  muted: boolean;
-  solo: boolean;
-  offsetMs: number;
-  takes: Take[];
-  activeTakeId: string | null;
+export interface EqSettings {
+  enabled: boolean;
+  lowDb: number;
+  midDb: number;
+  highDb: number;
+}
+
+export interface CompressorSettings {
+  enabled: boolean;
+  amount: number;
+  makeupDb: number;
 }
 
 export interface ReverbSettings {
@@ -48,11 +49,38 @@ export interface ReverbSettings {
   damping: number;
 }
 
+export interface NoiseProfileMeta {
+  noiseFloorDb: number;
+  spectrumBands: number[];
+  capturedAt: number;
+}
+
 export interface DenoiseSettings {
   enabled: boolean;
   strength: number;
   highPassEnabled: boolean;
   noiseProfile?: number[] | null;
+  profileMeta?: NoiseProfileMeta | null;
+}
+
+export interface TrackFxConfig {
+  reverbSend: number;
+  eq: EqSettings;
+  compressor: CompressorSettings;
+  denoiseOverride: DenoiseSettings | null;
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  gain: number;
+  pan: number;
+  muted: boolean;
+  solo: boolean;
+  offsetMs: number;
+  fx: TrackFxConfig;
+  takes: Take[];
+  activeTakeId: string | null;
 }
 
 export interface Project {
@@ -67,8 +95,11 @@ export interface Project {
   preDelaySecs: number;
   metronomeEnabled: boolean;
   metronomeVolume: number;
+  fxBypass: boolean;
   reverb: ReverbSettings;
   denoise: DenoiseSettings;
+  masterEq: EqSettings;
+  masterCompressor: CompressorSettings;
   tracks: Track[];
 }
 
@@ -97,6 +128,10 @@ export interface TelemetrySnapshot {
   inputPeak: number;
   inputRms: number;
   inputClip: boolean;
+  outputPeakL: number;
+  outputPeakR: number;
+  trackGrDb: number;
+  masterGrDb: number;
   recordingTrackId: string | null;
   recordingDurationSecs: number;
   recordingPeaks: number[];

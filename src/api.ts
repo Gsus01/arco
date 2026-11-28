@@ -4,15 +4,62 @@ import type {
   AudioConfig,
   AudioDeviceList,
   CalibrationResult,
+  CompressorSettings,
+  EqSettings,
   ExportProgressEvent,
   ExportSummary,
   Project,
+  ReverbSettings,
   TelemetrySnapshot,
   WorkspaceState,
 } from "./types";
 
+export interface DenoisePatch {
+  enabled?: boolean;
+  strength?: number;
+  highPassEnabled?: boolean;
+}
+
+export interface ProjectSettingsPatch {
+  name?: string;
+  bpm?: number;
+  beatsPerBar?: number;
+  beatUnit?: number;
+  latencyCompensationMs?: number;
+  countInBars?: number;
+  preDelaySecs?: number;
+  metronomeEnabled?: boolean;
+  metronomeVolume?: number;
+  fxBypass?: boolean;
+  reverb?: ReverbSettings;
+  denoise?: DenoisePatch;
+  masterEq?: EqSettings;
+  masterCompressor?: CompressorSettings;
+}
+
+export interface TrackFxPatch {
+  reverbSend?: number;
+  eq?: EqSettings;
+  compressor?: CompressorSettings;
+  denoiseOverride?: DenoisePatch | null;
+  resetAll?: boolean;
+}
+
+export interface TrackPatch {
+  name?: string;
+  gain?: number;
+  pan?: number;
+  muted?: boolean;
+  solo?: boolean;
+  offsetMs?: number;
+  activeTakeId?: string | null;
+  fx?: TrackFxPatch;
+}
+
 export const api = {
   getWorkspaceState: () => invoke<WorkspaceState>("get_workspace_state"),
+  setSelectedTrack: (trackId: string | null) =>
+    invoke<void>("set_selected_track", { trackId }),
   listDevices: () => invoke<AudioDeviceList>("list_devices"),
   setAudioConfig: (config: AudioConfig) =>
     invoke<AudioConfig>("set_audio_config", { config }),
@@ -21,40 +68,17 @@ export const api = {
     invoke<WorkspaceState>("create_project", { directory, name }),
   openProject: (directory: string) =>
     invoke<WorkspaceState>("open_project", { directory }),
-  updateProjectSettings: (patch: {
-    name?: string;
-    bpm?: number;
-    beatsPerBar?: number;
-    beatUnit?: number;
-    latencyCompensationMs?: number;
-    countInBars?: number;
-    preDelaySecs?: number;
-    metronomeEnabled?: boolean;
-    metronomeVolume?: number;
-    reverb?: Project["reverb"];
-    denoise?: {
-      enabled?: boolean;
-      strength?: number;
-      highPassEnabled?: boolean;
-    };
-  }) => invoke<Project>("update_project_settings", { patch }),
-  captureNoiseProfile: () => invoke<Project>("capture_noise_profile"),
-  clearNoiseProfile: () => invoke<Project>("clear_noise_profile"),
+  updateProjectSettings: (patch: ProjectSettingsPatch) =>
+    invoke<Project>("update_project_settings", { patch }),
+  captureNoiseProfile: (trackId?: string | null) =>
+    invoke<Project>("capture_noise_profile", { trackId: trackId ?? null }),
+  clearNoiseProfile: (trackId?: string | null) =>
+    invoke<Project>("clear_noise_profile", { trackId: trackId ?? null }),
 
   addTrack: (name?: string) => invoke<Project>("add_track", { name: name ?? null }),
   deleteTrack: (trackId: string) => invoke<Project>("delete_track", { trackId }),
-  updateTrack: (
-    trackId: string,
-    patch: {
-      name?: string;
-      gain?: number;
-      pan?: number;
-      muted?: boolean;
-      solo?: boolean;
-      offsetMs?: number;
-      activeTakeId?: string | null;
-    }
-  ) => invoke<Project>("update_track", { trackId, patch }),
+  updateTrack: (trackId: string, patch: TrackPatch) =>
+    invoke<Project>("update_track", { trackId, patch }),
   deleteTake: (trackId: string, takeId: string) =>
     invoke<Project>("delete_take", { trackId, takeId }),
 

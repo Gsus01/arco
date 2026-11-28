@@ -12,6 +12,8 @@ use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::audio::fx::compressor::{CompressorSettings, SoftCompressor};
+use crate::audio::fx::eq::{EqSettings, ThreeBandEq};
 use crate::audio::reverb::{ReverbSettings, StereoReverb};
 #[cfg(windows)]
 use crate::audio::win_capture::{start_wasapi_capture, WinCaptureStream};
@@ -64,6 +66,10 @@ pub struct TelemetrySnapshot {
     pub input_peak: f32,
     pub input_rms: f32,
     pub input_clip: bool,
+    pub output_peak_l: f32,
+    pub output_peak_r: f32,
+    pub track_gr_db: f32,
+    pub master_gr_db: f32,
     pub recording_track_id: Option<String>,
     pub recording_duration_secs: f64,
     pub recording_peaks: Vec<f32>,
@@ -78,6 +84,9 @@ pub struct LoadedTrack {
     pub muted: bool,
     pub solo: bool,
     pub offset_samples: i64,
+    pub reverb_send: f32,
+    pub eq: EqSettings,
+    pub compressor: CompressorSettings,
     pub samples: Arc<Vec<f32>>,
 }
 
@@ -158,21 +167,38 @@ struct EngineShared {
     metronome_enabled: AtomicBool,
     metronome_volume_x1000: AtomicU32,
 
+    fx_bypass: AtomicBool,
     reverb_enabled: AtomicBool,
     reverb_mix_x1000: AtomicU32,
     reverb_room_x1000: AtomicU32,
     reverb_damp_x1000: AtomicU32,
     reverb_reset: AtomicBool,
 
+    master_eq_enabled: AtomicBool,
+    master_eq_low_bits: AtomicU32,
+    master_eq_mid_bits: AtomicU32,
+    master_eq_high_bits: AtomicU32,
+
+    master_comp_enabled: AtomicBool,
+    master_comp_amount_bits: AtomicU32,
+    master_comp_makeup_bits: AtomicU32,
+
     input_channel_mode: AtomicU8,
     input_peak_bits: AtomicU32,
     input_rms_bits: AtomicU32,
     input_clip: AtomicBool,
+    output_peak_l_bits: AtomicU32,
+    output_peak_r_bits: AtomicU32,
+    track_gr_bits: AtomicU32,
+    master_gr_bits: AtomicU32,
+
     recording_samples: AtomicU64,
     total_duration_samples: AtomicU64,
 
     tracks_version: AtomicU64,
     tracks: Mutex<Arc<Vec<LoadedTrack>>>,
+    selected_track_id: Mutex<Option<String>>,
+    selected_track_version: AtomicU64,
     recording_track_id: Mutex<Option<String>>,
     active_capture: Mutex<Option<ActiveCapture>>,
     noise_capture_buf: Mutex<Vec<f32>>,
@@ -181,6 +207,8 @@ struct EngineShared {
 impl EngineShared {
     fn new() -> Self {
         let def_rev = ReverbSettings::default();
+        let def_eq = EqSettings::default();
+        let def_comp = CompressorSettings::default();
         Self {
             mode: AtomicU8::new(TransportMode::Stopped as u8),
             playhead: AtomicI64::new(0),
@@ -193,19 +221,33 @@ impl EngineShared {
             count_in_bars: AtomicU8::new(1),
             metronome_enabled: AtomicBool::new(true),
             metronome_volume_x1000: AtomicU32::new(700),
+            fx_bypass: AtomicBool::new(false),
             reverb_enabled: AtomicBool::new(def_rev.enabled),
             reverb_mix_x1000: AtomicU32::new((def_rev.mix * 1000.0) as u32),
             reverb_room_x1000: AtomicU32::new((def_rev.room_size * 1000.0) as u32),
             reverb_damp_x1000: AtomicU32::new((def_rev.damping * 1000.0) as u32),
             reverb_reset: AtomicBool::new(false),
+            master_eq_enabled: AtomicBool::new(def_eq.enabled),
+            master_eq_low_bits: AtomicU32::new(def_eq.low_db.to_bits()),
+            master_eq_mid_bits: AtomicU32::new(def_eq.mid_db.to_bits()),
+            master_eq_high_bits: AtomicU32::new(def_eq.high_db.to_bits()),
+            master_comp_enabled: AtomicBool::new(def_comp.enabled),
+            master_comp_amount_bits: AtomicU32::new(def_comp.amount.to_bits()),
+            master_comp_makeup_bits: AtomicU32::new(def_comp.makeup_db.to_bits()),
             input_channel_mode: AtomicU8::new(InputChannelMode::MonoCh1.to_u8()),
             input_peak_bits: AtomicU32::new(0),
             input_rms_bits: AtomicU32::new(0),
             input_clip: AtomicBool::new(false),
+            output_peak_l_bits: AtomicU32::new(0),
+            output_peak_r_bits: AtomicU32::new(0),
+            track_gr_bits: AtomicU32::new(0),
+            master_gr_bits: AtomicU32::new(0),
             recording_samples: AtomicU64::new(0),
             total_duration_samples: AtomicU64::new(0),
             tracks_version: AtomicU64::new(0),
             tracks: Mutex::new(Arc::new(Vec::new())),
+            selected_track_id: Mutex::new(None),
+            selected_track_version: AtomicU64::new(0),
             recording_track_id: Mutex::new(None),
             active_capture: Mutex::new(None),
             noise_capture_buf: Mutex::new(Vec::new()),
@@ -231,6 +273,23 @@ impl EngineShared {
             mix: self.reverb_mix_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
             room_size: self.reverb_room_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
             damping: self.reverb_damp_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
+        }
+    }
+
+    fn master_eq_settings(&self) -> EqSettings {
+        EqSettings {
+            enabled: self.master_eq_enabled.load(Ordering::Relaxed),
+            low_db: f32::from_bits(self.master_eq_low_bits.load(Ordering::Relaxed)),
+            mid_db: f32::from_bits(self.master_eq_mid_bits.load(Ordering::Relaxed)),
+            high_db: f32::from_bits(self.master_eq_high_bits.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn master_comp_settings(&self) -> CompressorSettings {
+        CompressorSettings {
+            enabled: self.master_comp_enabled.load(Ordering::Relaxed),
+            amount: f32::from_bits(self.master_comp_amount_bits.load(Ordering::Relaxed)),
+            makeup_db: f32::from_bits(self.master_comp_makeup_bits.load(Ordering::Relaxed)),
         }
     }
 }
@@ -462,6 +521,15 @@ impl AudioEngine {
         rx.recv().map_err(|_| anyhow!("Audio controller did not respond"))?
     }
 
+    pub fn set_selected_track(&self, track_id: Option<String>) {
+        if let Ok(mut guard) = self.shared.selected_track_id.lock() {
+            *guard = track_id;
+            self.shared
+                .selected_track_version
+                .fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub fn update_transport_settings(
         &self,
         bpm: f32,
@@ -488,7 +556,15 @@ impl AudioEngine {
         );
     }
 
-    pub fn update_reverb_settings(&self, rev: ReverbSettings) {
+    pub fn update_master_fx(
+        &self,
+        fx_bypass: bool,
+        rev: ReverbSettings,
+        master_eq: EqSettings,
+        master_comp: CompressorSettings,
+    ) {
+        self.shared.fx_bypass.store(fx_bypass, Ordering::Relaxed);
+
         self.shared.reverb_enabled.store(rev.enabled, Ordering::Relaxed);
         self.shared.reverb_mix_x1000.store(
             (rev.mix.clamp(0.0, 0.75) * 1000.0).round() as u32,
@@ -500,6 +576,31 @@ impl AudioEngine {
         );
         self.shared.reverb_damp_x1000.store(
             (rev.damping.clamp(0.0, 0.92) * 1000.0).round() as u32,
+            Ordering::Relaxed,
+        );
+
+        self.shared
+            .master_eq_enabled
+            .store(master_eq.enabled, Ordering::Relaxed);
+        self.shared
+            .master_eq_low_bits
+            .store(master_eq.low_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
+        self.shared
+            .master_eq_mid_bits
+            .store(master_eq.mid_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
+        self.shared
+            .master_eq_high_bits
+            .store(master_eq.high_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
+
+        self.shared
+            .master_comp_enabled
+            .store(master_comp.enabled, Ordering::Relaxed);
+        self.shared.master_comp_amount_bits.store(
+            master_comp.amount.clamp(0.0, 1.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.shared.master_comp_makeup_bits.store(
+            master_comp.makeup_db.clamp(-3.0, 6.0).to_bits(),
             Ordering::Relaxed,
         );
     }
@@ -551,6 +652,10 @@ impl AudioEngine {
             .pre_delay_remaining_samples
             .store(0, Ordering::Relaxed);
         self.shared.reverb_reset.store(true, Ordering::Release);
+        self.shared.output_peak_l_bits.store(0, Ordering::Relaxed);
+        self.shared.output_peak_r_bits.store(0, Ordering::Relaxed);
+        self.shared.track_gr_bits.store(0, Ordering::Relaxed);
+        self.shared.master_gr_bits.store(0, Ordering::Relaxed);
         if self.shared.playhead.load(Ordering::Acquire) < 0 {
             self.shared.playhead.store(0, Ordering::Release);
         }
@@ -579,8 +684,6 @@ impl AudioEngine {
         }
     }
 
-    /// Captures `duration_secs` of ambient room/mic silence using the active input stream
-    /// to build a stationary noise fingerprint for the musical denoiser.
     pub fn capture_noise_samples(&self, duration_secs: f32) -> Result<Vec<f32>> {
         self.stop_playback();
         {
@@ -603,7 +706,7 @@ impl AudioEngine {
         };
         if samples.len() < 4096 {
             return Err(anyhow!(
-                "No se recibió señal del micrófono durante la captura de ruido."
+                "No se recibió señal de entrada durante la captura de ruido."
             ));
         }
         Ok(samples)
@@ -747,6 +850,10 @@ impl AudioEngine {
         let input_peak = f32::from_bits(self.shared.input_peak_bits.load(Ordering::Relaxed));
         let input_rms = f32::from_bits(self.shared.input_rms_bits.load(Ordering::Relaxed));
         let input_clip = self.shared.input_clip.load(Ordering::Relaxed);
+        let output_peak_l = f32::from_bits(self.shared.output_peak_l_bits.load(Ordering::Relaxed));
+        let output_peak_r = f32::from_bits(self.shared.output_peak_r_bits.load(Ordering::Relaxed));
+        let track_gr_db = f32::from_bits(self.shared.track_gr_bits.load(Ordering::Relaxed));
+        let master_gr_db = f32::from_bits(self.shared.master_gr_bits.load(Ordering::Relaxed));
 
         let recording_track_id = self.shared.recording_track_id.lock().unwrap().clone();
         let rec_samples = self.shared.recording_samples.load(Ordering::Relaxed);
@@ -774,6 +881,10 @@ impl AudioEngine {
             input_peak,
             input_rms,
             input_clip,
+            output_peak_l,
+            output_peak_r,
+            track_gr_db,
+            master_gr_db,
             recording_track_id,
             recording_duration_secs: rec_samples as f64 / PROJECT_SAMPLE_RATE as f64,
             recording_peaks,
@@ -939,10 +1050,70 @@ fn build_input_stream(
     Ok(stream)
 }
 
+struct TrackDspState {
+    track_id: String,
+    eq: ThreeBandEq,
+    comp: SoftCompressor,
+}
+
+struct MasterDspState {
+    reverb: StereoReverb,
+    track_dsps: Vec<TrackDspState>,
+    master_eq_l: ThreeBandEq,
+    master_eq_r: ThreeBandEq,
+    master_comp_l: SoftCompressor,
+    master_comp_r: SoftCompressor,
+}
+
+impl MasterDspState {
+    fn new(sr: u32) -> Self {
+        Self {
+            reverb: StereoReverb::new(sr),
+            track_dsps: Vec::new(),
+            master_eq_l: ThreeBandEq::new(sr),
+            master_eq_r: ThreeBandEq::new(sr),
+            master_comp_l: SoftCompressor::new(sr),
+            master_comp_r: SoftCompressor::new(sr),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.reverb.clear();
+        for d in &mut self.track_dsps {
+            d.eq.reset();
+            d.comp.reset();
+        }
+        self.master_eq_l.reset();
+        self.master_eq_r.reset();
+        self.master_comp_l.reset();
+        self.master_comp_r.reset();
+    }
+
+    /// Ensures `track_dsps` aligns 1:1 with `tracks` (reusing existing filter states per track id
+    /// so tweaking a knob never resets biquad memory or pops!).
+    fn sync_tracks(&mut self, tracks: &[LoadedTrack], sr: u32) {
+        let mut next = Vec::with_capacity(tracks.len());
+        for tr in tracks {
+            if let Some(pos) = self.track_dsps.iter().position(|d| d.track_id == tr.id) {
+                next.push(self.track_dsps.swap_remove(pos));
+            } else {
+                next.push(TrackDspState {
+                    track_id: tr.id.clone(),
+                    eq: ThreeBandEq::new(sr),
+                    comp: SoftCompressor::new(sr),
+                });
+            }
+        }
+        self.track_dsps = next;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_stereo_frame(
     shared: &EngineShared,
     tracks: &[LoadedTrack],
+    dsp: &mut MasterDspState,
+    selected_idx: Option<usize>,
     mode: &mut TransportMode,
     playhead: &mut i64,
     preview_playhead: &mut i64,
@@ -950,8 +1121,12 @@ fn render_stereo_frame(
     metro_enabled: bool,
     metro_params: &MetronomeParams,
     any_solo: bool,
-    reverb: &mut StereoReverb,
+    fx_bypass: bool,
     reverb_settings: ReverbSettings,
+    master_eq: EqSettings,
+    master_comp: CompressorSettings,
+    out_track_gr: &mut f32,
+    out_master_gr: &mut f32,
 ) -> (f32, f32) {
     match *mode {
         TransportMode::Stopped => (0.0, 0.0),
@@ -993,28 +1168,83 @@ fn render_stereo_frame(
             (click, click)
         }
         TransportMode::Playing | TransportMode::Recording => {
-            let mut l = 0.0_f32;
-            let mut r = 0.0_f32;
+            let mut dry_l = 0.0_f32;
+            let mut dry_r = 0.0_f32;
+            let mut send_l = 0.0_f32;
+            let mut send_r = 0.0_f32;
             let pos = *playhead;
 
             if pos >= 0 {
-                for tr in tracks {
+                for (i, tr) in tracks.iter().enumerate() {
                     let audible = if any_solo { tr.solo } else { !tr.muted };
                     if !audible {
                         continue;
                     }
                     let idx = pos - tr.offset_samples;
-                    if idx >= 0 && (idx as usize) < tr.samples.len() {
-                        let s = tr.samples[idx as usize] * tr.gain;
+                    let mut s = if idx >= 0 && (idx as usize) < tr.samples.len() {
+                        tr.samples[idx as usize]
+                    } else {
+                        0.0
+                    };
+
+                    if !fx_bypass {
+                        if let Some(tr_dsp) = dsp.track_dsps.get_mut(i) {
+                            if tr.eq.enabled {
+                                s = tr_dsp.eq.process(s, tr.eq);
+                            }
+                            if tr.compressor.enabled {
+                                s = tr_dsp.comp.process(s, tr.compressor);
+                                if selected_idx == Some(i) {
+                                    *out_track_gr =
+                                        out_track_gr.max(tr_dsp.comp.last_gain_reduction_db());
+                                }
+                            }
+                        }
+                    }
+
+                    if s != 0.0 {
+                        let g = s * tr.gain;
                         let (gl, gr) = pan_gains(tr.pan);
-                        l += s * gl;
-                        r += s * gr;
+                        let tl = g * gl;
+                        let tr_val = g * gr;
+                        dry_l += tl;
+                        dry_r += tr_val;
+                        let send = tr.reverb_send.clamp(0.0, 1.5);
+                        if send > 0.001 {
+                            send_l += tl * send;
+                            send_r += tr_val * send;
+                        }
                     }
                 }
             }
 
-            // Apply stereo room reverb strictly to the violin tracks bus (never the click!)
-            let (mut out_l, mut out_r) = reverb.process_stereo(l, r, reverb_settings);
+            let (mut out_l, mut out_r) = if !fx_bypass {
+                let (mut l, mut r) = if reverb_settings.enabled && reverb_settings.mix > 0.0001 {
+                    let (wl, wr) = dsp.reverb.process_wet_only(send_l, send_r, reverb_settings);
+                    let wet = reverb_settings.mix.clamp(0.0, 0.75);
+                    let dry_scale = 1.0 - wet * 0.30;
+                    (dry_l * dry_scale + wl * wet * 1.65, dry_r * dry_scale + wr * wet * 1.65)
+                } else {
+                    (dry_l, dry_r)
+                };
+
+                if master_eq.enabled {
+                    l = dsp.master_eq_l.process(l, master_eq);
+                    r = dsp.master_eq_r.process(r, master_eq);
+                }
+                if master_comp.enabled {
+                    l = dsp.master_comp_l.process(l, master_comp);
+                    r = dsp.master_comp_r.process(r, master_comp);
+                    let gr = dsp
+                        .master_comp_l
+                        .last_gain_reduction_db()
+                        .max(dsp.master_comp_r.last_gain_reduction_db());
+                    *out_master_gr = out_master_gr.max(gr);
+                }
+                (l, r)
+            } else {
+                (dry_l, dry_r)
+            };
 
             if metro_enabled {
                 let click = sample_at(pos, metro_params);
@@ -1036,8 +1266,11 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
     let step_ratio = PROJECT_SAMPLE_RATE as f64 / out_sr.max(1) as f64;
 
     let mut cached_version = u64::MAX;
+    let mut cached_sel_version = u64::MAX;
     let mut cached_tracks: Arc<Vec<LoadedTrack>> = Arc::new(Vec::new());
-    let mut reverb = StereoReverb::new(PROJECT_SAMPLE_RATE);
+    let mut cached_selected_id: Option<String> = None;
+    let mut cached_selected_idx: Option<usize> = None;
+    let mut dsp = MasterDspState::new(PROJECT_SAMPLE_RATE);
     let mut frac_accum = 0.0_f64;
     let mut last_l = 0.0_f32;
     let mut last_r = 0.0_f32;
@@ -1047,20 +1280,40 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
             &stream_cfg,
             move |data: &mut [f32], _| {
                 if shared.reverb_reset.swap(false, Ordering::AcqRel) {
-                    reverb.clear();
+                    dsp.reset();
                 }
 
+                let mut sel_dirty = false;
                 let v = shared.tracks_version.load(Ordering::Acquire);
                 if v != cached_version {
                     if let Ok(guard) = shared.tracks.try_lock() {
                         cached_tracks = Arc::clone(&guard);
                         cached_version = v;
+                        dsp.sync_tracks(&cached_tracks, PROJECT_SAMPLE_RATE);
+                        sel_dirty = true;
                     }
+                }
+                let sv = shared.selected_track_version.load(Ordering::Acquire);
+                if sv != cached_sel_version {
+                    if let Ok(guard) = shared.selected_track_id.try_lock() {
+                        cached_selected_id = guard.clone();
+                        cached_sel_version = sv;
+                        sel_dirty = true;
+                    }
+                }
+                if sel_dirty {
+                    cached_selected_idx = cached_selected_id
+                        .as_deref()
+                        .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
                 }
 
                 let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
                 if mode == TransportMode::Stopped {
                     data.fill(0.0);
+                    shared.output_peak_l_bits.store(0, Ordering::Relaxed);
+                    shared.output_peak_r_bits.store(0, Ordering::Relaxed);
+                    shared.track_gr_bits.store(0, Ordering::Relaxed);
+                    shared.master_gr_bits.store(0, Ordering::Relaxed);
                     return;
                 }
 
@@ -1069,14 +1322,24 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                 let mut pre_delay_rem = shared.pre_delay_remaining_samples.load(Ordering::Acquire);
                 let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
                 let metro_params = shared.metronome_params();
+                let fx_bypass = shared.fx_bypass.load(Ordering::Relaxed);
                 let reverb_settings = shared.reverb_settings();
+                let master_eq = shared.master_eq_settings();
+                let master_comp = shared.master_comp_settings();
                 let any_solo = cached_tracks.iter().any(|t| t.solo);
+
+                let mut peak_l = 0.0_f32;
+                let mut peak_r = 0.0_f32;
+                let mut track_gr = 0.0_f32;
+                let mut master_gr = 0.0_f32;
 
                 for frame in data.chunks_exact_mut(out_ch) {
                     let (l, r) = if (step_ratio - 1.0).abs() < 1e-6 {
                         render_stereo_frame(
                             &shared,
                             &cached_tracks,
+                            &mut dsp,
+                            cached_selected_idx,
                             &mut mode,
                             &mut playhead,
                             &mut preview_playhead,
@@ -1084,8 +1347,12 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                             metro_enabled,
                             &metro_params,
                             any_solo,
-                            &mut reverb,
+                            fx_bypass,
                             reverb_settings,
+                            master_eq,
+                            master_comp,
+                            &mut track_gr,
+                            &mut master_gr,
                         )
                     } else {
                         frac_accum += step_ratio;
@@ -1093,6 +1360,8 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                             let (nl, nr) = render_stereo_frame(
                                 &shared,
                                 &cached_tracks,
+                                &mut dsp,
+                                cached_selected_idx,
                                 &mut mode,
                                 &mut playhead,
                                 &mut preview_playhead,
@@ -1100,8 +1369,12 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                                 metro_enabled,
                                 &metro_params,
                                 any_solo,
-                                &mut reverb,
+                                fx_bypass,
                                 reverb_settings,
+                                master_eq,
+                                master_comp,
+                                &mut track_gr,
+                                &mut master_gr,
                             );
                             last_l = nl;
                             last_r = nr;
@@ -1109,6 +1382,9 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                         }
                         (last_l, last_r)
                     };
+
+                    peak_l = peak_l.max(l.abs());
+                    peak_r = peak_r.max(r.abs());
 
                     if out_ch == 1 {
                         frame[0] = (l + r) * 0.5;
@@ -1128,6 +1404,18 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                 shared
                     .pre_delay_remaining_samples
                     .store(pre_delay_rem, Ordering::Release);
+                shared
+                    .output_peak_l_bits
+                    .store(peak_l.to_bits(), Ordering::Relaxed);
+                shared
+                    .output_peak_r_bits
+                    .store(peak_r.to_bits(), Ordering::Relaxed);
+                shared
+                    .track_gr_bits
+                    .store(track_gr.to_bits(), Ordering::Relaxed);
+                shared
+                    .master_gr_bits
+                    .store(master_gr.to_bits(), Ordering::Relaxed);
             },
             |err| eprintln!("[Arco] Output callback error: {err}"),
             None,
@@ -1136,20 +1424,40 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
             &stream_cfg,
             move |data: &mut [i16], _| {
                 if shared.reverb_reset.swap(false, Ordering::AcqRel) {
-                    reverb.clear();
+                    dsp.reset();
                 }
 
+                let mut sel_dirty = false;
                 let v = shared.tracks_version.load(Ordering::Acquire);
                 if v != cached_version {
                     if let Ok(guard) = shared.tracks.try_lock() {
                         cached_tracks = Arc::clone(&guard);
                         cached_version = v;
+                        dsp.sync_tracks(&cached_tracks, PROJECT_SAMPLE_RATE);
+                        sel_dirty = true;
                     }
+                }
+                let sv = shared.selected_track_version.load(Ordering::Acquire);
+                if sv != cached_sel_version {
+                    if let Ok(guard) = shared.selected_track_id.try_lock() {
+                        cached_selected_id = guard.clone();
+                        cached_sel_version = sv;
+                        sel_dirty = true;
+                    }
+                }
+                if sel_dirty {
+                    cached_selected_idx = cached_selected_id
+                        .as_deref()
+                        .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
                 }
 
                 let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
                 if mode == TransportMode::Stopped {
                     data.fill(0);
+                    shared.output_peak_l_bits.store(0, Ordering::Relaxed);
+                    shared.output_peak_r_bits.store(0, Ordering::Relaxed);
+                    shared.track_gr_bits.store(0, Ordering::Relaxed);
+                    shared.master_gr_bits.store(0, Ordering::Relaxed);
                     return;
                 }
 
@@ -1158,14 +1466,24 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                 let mut pre_delay_rem = shared.pre_delay_remaining_samples.load(Ordering::Acquire);
                 let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
                 let metro_params = shared.metronome_params();
+                let fx_bypass = shared.fx_bypass.load(Ordering::Relaxed);
                 let reverb_settings = shared.reverb_settings();
+                let master_eq = shared.master_eq_settings();
+                let master_comp = shared.master_comp_settings();
                 let any_solo = cached_tracks.iter().any(|t| t.solo);
+
+                let mut peak_l = 0.0_f32;
+                let mut peak_r = 0.0_f32;
+                let mut track_gr = 0.0_f32;
+                let mut master_gr = 0.0_f32;
 
                 for frame in data.chunks_exact_mut(out_ch) {
                     let (l, r) = if (step_ratio - 1.0).abs() < 1e-6 {
                         render_stereo_frame(
                             &shared,
                             &cached_tracks,
+                            &mut dsp,
+                            cached_selected_idx,
                             &mut mode,
                             &mut playhead,
                             &mut preview_playhead,
@@ -1173,8 +1491,12 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                             metro_enabled,
                             &metro_params,
                             any_solo,
-                            &mut reverb,
+                            fx_bypass,
                             reverb_settings,
+                            master_eq,
+                            master_comp,
+                            &mut track_gr,
+                            &mut master_gr,
                         )
                     } else {
                         frac_accum += step_ratio;
@@ -1182,6 +1504,8 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                             let (nl, nr) = render_stereo_frame(
                                 &shared,
                                 &cached_tracks,
+                                &mut dsp,
+                                cached_selected_idx,
                                 &mut mode,
                                 &mut playhead,
                                 &mut preview_playhead,
@@ -1189,8 +1513,12 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                                 metro_enabled,
                                 &metro_params,
                                 any_solo,
-                                &mut reverb,
+                                fx_bypass,
                                 reverb_settings,
+                                master_eq,
+                                master_comp,
+                                &mut track_gr,
+                                &mut master_gr,
                             );
                             last_l = nl;
                             last_r = nr;
@@ -1198,6 +1526,9 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                         }
                         (last_l, last_r)
                     };
+
+                    peak_l = peak_l.max(l.abs());
+                    peak_r = peak_r.max(r.abs());
 
                     let li = (l.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                     let ri = (r.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -1219,6 +1550,18 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
                 shared
                     .pre_delay_remaining_samples
                     .store(pre_delay_rem, Ordering::Release);
+                shared
+                    .output_peak_l_bits
+                    .store(peak_l.to_bits(), Ordering::Relaxed);
+                shared
+                    .output_peak_r_bits
+                    .store(peak_r.to_bits(), Ordering::Relaxed);
+                shared
+                    .track_gr_bits
+                    .store(track_gr.to_bits(), Ordering::Relaxed);
+                shared
+                    .master_gr_bits
+                    .store(master_gr.to_bits(), Ordering::Relaxed);
             },
             |err| eprintln!("[Arco] Output callback error: {err}"),
             None,
