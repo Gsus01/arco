@@ -42,9 +42,7 @@ fn project_for_ui(p: &Project) -> Project {
     let mut ui = p.clone();
     ui.denoise.noise_profile = None;
     for tr in &mut ui.tracks {
-        if let Some(ref mut dn) = tr.fx.denoise_override {
-            dn.noise_profile = None;
-        }
+        tr.fx.denoise.noise_profile = None;
     }
     ui
 }
@@ -180,15 +178,19 @@ impl AppStateInner {
                     resolved.push(Arc::new(Vec::new()));
                     continue;
                 };
-                if raw_arc.is_empty() || project.fx_bypass || track.fx.bypass {
+                if raw_arc.is_empty() || track.fx.bypass {
                     resolved.push(Arc::clone(raw_arc));
                     continue;
                 }
-                let eff_dn = track
-                    .fx
-                    .denoise_override
-                    .as_ref()
-                    .unwrap_or(&project.denoise);
+                if !track.fx.use_custom && project.fx_bypass {
+                    resolved.push(Arc::clone(raw_arc));
+                    continue;
+                }
+                let eff_dn = if track.fx.use_custom {
+                    &track.fx.denoise
+                } else {
+                    &project.denoise
+                };
                 if !eff_dn.enabled {
                     resolved.push(Arc::clone(raw_arc));
                     continue;
@@ -279,7 +281,8 @@ impl AppStateInner {
                 solo: if is_rec_target { false } else { track.solo },
                 offset_samples,
                 fx_bypass: track.fx.bypass,
-                reverb_send: track.fx.reverb_send.clamp(0.0, 1.5),
+                use_custom: track.fx.use_custom,
+                reverb: track.fx.reverb,
                 eq: track.fx.eq,
                 compressor: track.fx.compressor,
                 samples,
@@ -329,10 +332,10 @@ pub struct ProjectSettingsPatch {
 #[serde(rename_all = "camelCase")]
 pub struct TrackFxPatch {
     pub bypass: Option<bool>,
-    pub reverb_send: Option<f32>,
+    pub reverb: Option<ReverbSettings>,
     pub eq: Option<EqSettings>,
     pub compressor: Option<CompressorSettings>,
-    pub denoise_override: Option<Option<DenoisePatch>>,
+    pub denoise: Option<DenoisePatch>,
     pub reset_all: Option<bool>,
 }
 
@@ -585,18 +588,22 @@ pub async fn capture_noise_profile(
         let updated = {
             let mut p = inner.project.lock().unwrap();
             if let Some(ref tid) = track_id {
-                let global_copy = p.denoise.clone();
+                let g_rev = p.reverb;
+                let g_eq = p.master_eq;
+                let g_comp = p.master_compressor;
+                let g_dn = p.denoise.clone();
                 if let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid) {
-                    let mut dn = track
-                        .fx
-                        .denoise_override
-                        .clone()
-                        .unwrap_or(global_copy);
-                    dn.noise_profile = Some(profile);
-                    dn.profile_meta = Some(meta);
-                    dn.enabled = true;
+                    if !track.fx.use_custom {
+                        track.fx.reverb = g_rev;
+                        track.fx.eq = g_eq;
+                        track.fx.compressor = g_comp;
+                        track.fx.denoise = g_dn;
+                        track.fx.use_custom = true;
+                    }
+                    track.fx.denoise.noise_profile = Some(profile);
+                    track.fx.denoise.profile_meta = Some(meta);
+                    track.fx.denoise.enabled = true;
                     track.fx.bypass = false;
-                    track.fx.denoise_override = Some(dn);
                 }
             } else {
                 p.denoise.noise_profile = Some(profile);
@@ -631,11 +638,20 @@ pub async fn clear_noise_profile(
     let updated = {
         let mut p = inner.project.lock().unwrap();
         if let Some(ref tid) = track_id {
+            let g_rev = p.reverb;
+            let g_eq = p.master_eq;
+            let g_comp = p.master_compressor;
+            let g_dn = p.denoise.clone();
             if let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid) {
-                if let Some(ref mut dn) = track.fx.denoise_override {
-                    dn.noise_profile = None;
-                    dn.profile_meta = None;
+                if !track.fx.use_custom {
+                    track.fx.reverb = g_rev;
+                    track.fx.eq = g_eq;
+                    track.fx.compressor = g_comp;
+                    track.fx.denoise = g_dn;
+                    track.fx.use_custom = true;
                 }
+                track.fx.denoise.noise_profile = None;
+                track.fx.denoise.profile_meta = None;
             }
         } else {
             p.denoise.noise_profile = None;
@@ -734,7 +750,10 @@ pub async fn update_track(
     let inner = Arc::clone(&state.0);
     let updated = {
         let mut p = inner.project.lock().unwrap();
-        let global_dn = p.denoise.clone();
+        let g_rev = p.reverb;
+        let g_eq = p.master_eq;
+        let g_comp = p.master_compressor;
+        let g_dn = p.denoise.clone();
         let track = p
             .tracks
             .iter_mut()
@@ -766,11 +785,30 @@ pub async fn update_track(
             if fx_patch.reset_all == Some(true) {
                 track.fx = TrackFxConfig::default();
             } else {
+                let editing_modules = fx_patch.reverb.is_some()
+                    || fx_patch.eq.is_some()
+                    || fx_patch.compressor.is_some()
+                    || fx_patch.denoise.is_some();
+
+                if editing_modules && !track.fx.use_custom {
+                    // Fork current global FX cleanly into this track so there's zero sudden jump
+                    track.fx.reverb = g_rev;
+                    track.fx.eq = g_eq;
+                    track.fx.compressor = g_comp;
+                    track.fx.denoise = g_dn;
+                    track.fx.use_custom = true;
+                }
+
                 if let Some(bypass) = fx_patch.bypass {
                     track.fx.bypass = bypass;
                 }
-                if let Some(send) = fx_patch.reverb_send {
-                    track.fx.reverb_send = send.clamp(0.0, 1.5);
+                if let Some(rev) = fx_patch.reverb {
+                    track.fx.reverb = ReverbSettings {
+                        enabled: rev.enabled,
+                        mix: rev.mix.clamp(0.0, 0.70),
+                        room_size: rev.room_size.clamp(0.15, 0.92),
+                        damping: rev.damping.clamp(0.0, 0.90),
+                    };
                 }
                 if let Some(eq) = fx_patch.eq {
                     track.fx.eq = EqSettings {
@@ -787,26 +825,15 @@ pub async fn update_track(
                         makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
                     };
                 }
-                if let Some(dn_opt) = fx_patch.denoise_override {
-                    match dn_opt {
-                        None => track.fx.denoise_override = None,
-                        Some(dn_patch) => {
-                            let mut dn = track
-                                .fx
-                                .denoise_override
-                                .clone()
-                                .unwrap_or(global_dn);
-                            if let Some(en) = dn_patch.enabled {
-                                dn.enabled = en;
-                            }
-                            if let Some(st) = dn_patch.strength {
-                                dn.strength = st.clamp(0.0, 1.0);
-                            }
-                            if let Some(hp) = dn_patch.high_pass_enabled {
-                                dn.high_pass_enabled = hp;
-                            }
-                            track.fx.denoise_override = Some(dn);
-                        }
+                if let Some(dn_patch) = fx_patch.denoise {
+                    if let Some(en) = dn_patch.enabled {
+                        track.fx.denoise.enabled = en;
+                    }
+                    if let Some(st) = dn_patch.strength {
+                        track.fx.denoise.strength = st.clamp(0.0, 1.0);
+                    }
+                    if let Some(hp) = dn_patch.high_pass_enabled {
+                        track.fx.denoise.high_pass_enabled = hp;
                     }
                 }
             }

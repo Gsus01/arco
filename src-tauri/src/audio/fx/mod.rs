@@ -6,41 +6,40 @@ use serde::{Deserialize, Serialize};
 use crate::audio::denoise::DenoiseSettings;
 use crate::audio::fx::compressor::CompressorSettings;
 use crate::audio::fx::eq::EqSettings;
+use crate::audio::reverb::ReverbSettings;
 
-fn default_reverb_send() -> f32 {
-    1.0
-}
-
-/// Modular per-track FX chain.
-/// By default every track is neutral and inherits the global room & noise reduction settings,
-/// while allowing surgical per-track EQ, dynamics, custom denoise, or individual reverb send.
+/// Modular per-track FX chain — structurally identical to the Global FX chain.
+/// When `use_custom == false`, the track follows the project's Global FX seamlessly.
+/// When `use_custom == true`, the track runs its own independent 4-module FX rack
+/// (reverb, denoise, EQ, compressor) without being double-processed by Global FX.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackFxConfig {
-    /// When true, this track plays 100% raw/dry (ignores global reverb, global denoise, and track FX).
+    /// When true, this track plays 100% original/dry (skips both global and custom FX).
     #[serde(default)]
     pub bypass: bool,
-    /// Per-track send amount to the shared master reverb bus: 0.0 (dry) .. 1.0 (default) .. 1.5 (distant)
-    #[serde(default = "default_reverb_send")]
-    pub reverb_send: f32,
+    /// False = inherits Global FX; True = uses this track's own 4 FX modules below.
+    #[serde(default)]
+    pub use_custom: bool,
+    #[serde(default)]
+    pub reverb: ReverbSettings,
     #[serde(default)]
     pub eq: EqSettings,
     #[serde(default)]
     pub compressor: CompressorSettings,
-    /// When `None`, the track inherits the global project noise reduction settings.
-    /// When `Some(...)`, the track uses its own independent noise reduction settings.
     #[serde(default)]
-    pub denoise_override: Option<DenoiseSettings>,
+    pub denoise: DenoiseSettings,
 }
 
 impl Default for TrackFxConfig {
     fn default() -> Self {
         Self {
             bypass: false,
-            reverb_send: 1.0,
+            use_custom: false,
+            reverb: ReverbSettings::default(),
             eq: EqSettings::default(),
             compressor: CompressorSettings::default(),
-            denoise_override: None,
+            denoise: DenoiseSettings::default(),
         }
     }
 }
@@ -50,18 +49,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn track_fx_config_deserializes_legacy_json_without_bypass() {
-        let legacy = r#"{"reverbSend": 0.75}"#;
+    fn track_fx_config_deserializes_legacy_and_custom_json() {
+        // Older project.json format with reverbSend / denoiseOverride still loads safely
+        let legacy = r#"{"reverbSend": 0.75, "denoiseOverride": null}"#;
         let parsed: TrackFxConfig = serde_json::from_str(legacy).expect("legacy track fx json");
         assert!(!parsed.bypass);
-        assert!((parsed.reverb_send - 0.75).abs() < 1e-6);
+        assert!(!parsed.use_custom);
         assert!(!parsed.eq.enabled);
         assert!(!parsed.compressor.enabled);
-        assert!(parsed.denoise_override.is_none());
+        assert!(!parsed.reverb.enabled);
 
-        let with_bypass = r#"{"bypass": true}"#;
-        let parsed2: TrackFxConfig = serde_json::from_str(with_bypass).expect("bypass json");
+        let custom = r#"{"bypass": true, "useCustom": true}"#;
+        let parsed2: TrackFxConfig = serde_json::from_str(custom).expect("custom json");
         assert!(parsed2.bypass);
-        assert!((parsed2.reverb_send - 1.0).abs() < 1e-6);
+        assert!(parsed2.use_custom);
     }
 }

@@ -65,10 +65,11 @@ export interface DenoiseSettings {
 
 export interface TrackFxConfig {
   bypass: boolean;
-  reverbSend: number;
+  useCustom: boolean;
+  reverb: ReverbSettings;
   eq: EqSettings;
   compressor: CompressorSettings;
-  denoiseOverride: DenoiseSettings | null;
+  denoise: DenoiseSettings;
 }
 
 export interface Track {

@@ -29,11 +29,11 @@ import { CalibrationModal } from "./components/CalibrationModal";
 import { ExportModal } from "./components/ExportModal";
 import {
   FxInspector,
-  trackHasCustomFx,
+  projectHasGlobalFx,
   type FxFloatRect,
   type FxPanelMode,
-  type FxScope,
 } from "./components/fx/FxInspector";
+import { NumberStepper } from "./components/NumberStepper";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TimelineRuler } from "./components/TimelineRuler";
 import { TrackRow } from "./components/TrackRow";
@@ -167,6 +167,7 @@ function MetronomeIcon({ size = 15 }: { size?: number }) {
 }
 
 type OpenPopover = "metronome" | "audio" | null;
+type FxTarget = "global" | string | null;
 
 interface SavingTakeState {
   trackId: string;
@@ -190,8 +191,9 @@ export default function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-  const [showFxInspector, setShowFxInspector] = useState(false);
-  const [fxScope, setFxScope] = useState<FxScope>("global");
+  const [fxTarget, setFxTarget] = useState<FxTarget>(null);
+  const lastFxTargetRef = useRef<"global" | string>("global");
+
   const [fxPanelMode, setFxPanelMode] = useState<FxPanelMode>(readModePref);
   const [fxDockWidth, setFxDockWidth] = useState<number>(() =>
     readNumberPref("arco.fxDockWidth", 336, 280, 560)
@@ -224,9 +226,19 @@ export default function App() {
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
   const audioAnchorRef = useRef<HTMLDivElement | null>(null);
   const arrangementScrollRef = useRef<HTMLDivElement | null>(null);
+  const lcdBpmRef = useRef<HTMLDivElement | null>(null);
+  const projectRef = useRef<Project | null>(null);
   const denoiseTimerRef = useRef<number | null>(null);
   const tapTimesRef = useRef<number[]>([]);
   const lastLiveRecRef = useRef<SavingTakeState | null>(null);
+
+  projectRef.current = project;
+
+  useEffect(() => {
+    if (fxTarget !== null) {
+      lastFxTargetRef.current = fxTarget;
+    }
+  }, [fxTarget]);
 
   // Persist layout preferences
   useEffect(() => {
@@ -495,6 +507,27 @@ export default function App() {
     [flashStatus]
   );
 
+  // Mouse wheel directly on the LCD BPM readout adjusts tempo effortlessly
+  useEffect(() => {
+    const el = lcdBpmRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      const cur = projectRef.current;
+      if (!cur) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.shiftKey ? 5 : 1;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const next = Math.max(30, Math.min(240, Math.round(cur.bpm) + dir * step));
+      if (next !== Math.round(cur.bpm)) {
+        void handleUpdateProject({ bpm: next });
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [handleUpdateProject, project !== null]);
+
   const handleUpdateTrackFx = useCallback(
     async (trackId: string, fx: TrackFxPatch) => {
       try {
@@ -524,10 +557,20 @@ export default function App() {
               ? {
                   ...t,
                   fx: {
-                    ...t.fx,
+                    ...(t.fx.useCustom
+                      ? t.fx
+                      : {
+                          bypass: false,
+                          useCustom: true,
+                          reverb: prev.reverb,
+                          eq: prev.masterEq,
+                          compressor: prev.masterCompressor,
+                          denoise: prev.denoise,
+                        }),
                     bypass: false,
-                    denoiseOverride: {
-                      ...(t.fx.denoiseOverride ?? prev.denoise),
+                    useCustom: true,
+                    denoise: {
+                      ...(t.fx.useCustom ? t.fx.denoise : prev.denoise),
                       enabled: true,
                       strength,
                     },
@@ -545,7 +588,7 @@ export default function App() {
         if (trackId) {
           void handleUpdateTrackFx(trackId, {
             bypass: false,
-            denoiseOverride: { enabled: true, strength },
+            denoise: { enabled: true, strength },
           });
         } else {
           void handleUpdateProject({
@@ -584,8 +627,8 @@ export default function App() {
         const updated = await api.captureNoiseProfile(trackId ?? null);
         setProject(updated);
         const floor = trackId
-          ? updated.tracks.find((t) => t.id === trackId)?.fx.denoiseOverride
-              ?.profileMeta?.noiseFloorDb
+          ? updated.tracks.find((t) => t.id === trackId)?.fx.denoise.profileMeta
+              ?.noiseFloorDb
           : updated.denoise.profileMeta?.noiseFloorDb;
         flashStatus(
           floor !== undefined
@@ -756,8 +799,8 @@ export default function App() {
           setShowShortcuts(false);
         } else if (openPopover) {
           closePopovers();
-        } else if (showFxInspector && fxPanelMode === "floating") {
-          setShowFxInspector(false);
+        } else if (fxTarget !== null && fxPanelMode === "floating") {
+          setFxTarget(null);
         }
         return;
       }
@@ -824,7 +867,7 @@ export default function App() {
         }
       } else if ((e.key === "e" || e.key === "E") && !e.ctrlKey) {
         e.preventDefault();
-        setShowFxInspector((v) => !v);
+        setFxTarget((cur) => (cur !== null ? null : lastFxTargetRef.current));
       } else if ((e.key === "b" || e.key === "B") && !e.ctrlKey && project) {
         e.preventDefault();
         void handleUpdateProject({ fxBypass: !project.fxBypass });
@@ -839,7 +882,7 @@ export default function App() {
     showCalibration,
     showExport,
     showShortcuts,
-    showFxInspector,
+    fxTarget,
     fxPanelMode,
     openPopover,
     isRecordingSession,
@@ -877,6 +920,7 @@ export default function App() {
         setProjectDir(ws.projectDir);
         setProject(ws.project);
         setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
+        setFxTarget(null);
         flashStatus(`Proyecto abierto: ${ws.project.name}`);
       } catch (e) {
         flashStatus(`Error abriendo proyecto: ${e}`);
@@ -898,6 +942,7 @@ export default function App() {
         setProjectDir(ws.projectDir);
         setProject(ws.project);
         setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
+        setFxTarget(null);
         flashStatus(`Proyecto creado: ${ws.project.name}`);
       } catch (e) {
         flashStatus(`Error creando proyecto: ${e}`);
@@ -929,6 +974,13 @@ export default function App() {
     devices.inputs.find((d) => d.id === audioConfig.inputDeviceId)?.name ??
     devices.inputs.find((d) => d.isDefault)?.name ??
     "Predeterminada";
+
+  const globalFxOn = projectHasGlobalFx(project);
+  const topFxClass = project.fxBypass
+    ? "fx-off"
+    : globalFxOn
+    ? "fx-global-on"
+    : "";
 
   const shellStyle = {
     "--header-width": `${headerWidth}px`,
@@ -1050,7 +1102,11 @@ export default function App() {
 
             <div className="lcd-divider" />
 
-            <div className="lcd-col lcd-meta">
+            <div
+              className="lcd-col lcd-meta lcd-bpm-wheel"
+              ref={lcdBpmRef}
+              title="Tempo (usa la rueda del ratón para subir/bajar BPM)"
+            >
               <div className="lcd-val-small">{Math.round(project.bpm)}</div>
               <div className="lcd-sub">BPM</div>
             </div>
@@ -1192,43 +1248,17 @@ export default function App() {
                       >
                         Tap
                       </button>
-                      <div className="num-stepper">
-                        <button
-                          type="button"
-                          className="step-btn"
-                          onClick={() =>
-                            handleUpdateProject({
-                              bpm: Math.max(30, Math.round(project.bpm) - 1),
-                            })
-                          }
-                        >
-                          −
-                        </button>
-                        <input
-                          type="number"
-                          className="stepper-input"
-                          min={30}
-                          max={240}
-                          step={1}
-                          value={Math.round(project.bpm)}
-                          onChange={(e) =>
-                            handleUpdateProject({
-                              bpm: parseFloat(e.target.value) || 100,
-                            })
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="step-btn"
-                          onClick={() =>
-                            handleUpdateProject({
-                              bpm: Math.min(240, Math.round(project.bpm) + 1),
-                            })
-                          }
-                        >
-                          +
-                        </button>
-                      </div>
+                      <NumberStepper
+                        value={Math.round(project.bpm)}
+                        min={30}
+                        max={240}
+                        step={1}
+                        shiftStep={5}
+                        ariaLabel="Tempo en BPM"
+                        minusTitle="Bajar 1 BPM (+Shift: 5)"
+                        plusTitle="Subir 1 BPM (+Shift: 5)"
+                        onChange={(bpm) => handleUpdateProject({ bpm })}
+                      />
                     </div>
                   </div>
 
@@ -1292,39 +1322,35 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: FX Toggle + Mic VU & Audio + Shortcuts */}
+        {/* Right: Global FX Toggle (ALWAYS says "FX", color-coded) + Mic VU & Audio + Shortcuts */}
         <div className="cb-right">
-          {(() => {
-            const anyFxOn =
-              project.reverb.enabled ||
-              project.denoise.enabled ||
-              project.masterEq.enabled ||
-              project.masterCompressor.enabled ||
-              project.tracks.some((t) => !t.fx.bypass && trackHasCustomFx(t));
-            return (
-              <button
-                className={`fx-trigger-btn ${
-                  project.fxBypass ? "fx-bypassed" : anyFxOn ? "fx-on" : ""
-                } ${showFxInspector ? "open" : ""}`}
-                onClick={() => setShowFxInspector((v) => !v)}
-                title={
-                  project.fxBypass
-                    ? "Efectos desactivados (escuchando audio original) · Pulsa para abrir Efectos (E)"
-                    : "Ventana de Efectos (E)"
-                }
-              >
-                {processingDenoise ? (
-                  <Loader2 size={13} className="spin" />
-                ) : (
-                  <Sparkles size={13} />
-                )}
-                <span>{project.fxBypass ? "Sin efectos" : "Efectos"}</span>
-                {anyFxOn && !project.fxBypass && !processingDenoise && (
-                  <span className="fx-active-dot" />
-                )}
-              </button>
-            );
-          })()}
+          <button
+            className={`fx-trigger-btn ${topFxClass} ${
+              fxTarget === "global" ? "open" : ""
+            }`}
+            onClick={() => {
+              if (fxTarget === "global") {
+                setFxTarget(null);
+              } else {
+                setFxTarget("global");
+                setFxFocusPulse((k) => k + 1);
+              }
+            }}
+            title={
+              project.fxBypass
+                ? "FX globales desactivados · Clic para abrir (E)"
+                : globalFxOn
+                ? "FX globales activos · Clic para abrir (E)"
+                : "FX globales (E)"
+            }
+          >
+            {processingDenoise ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <Sparkles size={13} />
+            )}
+            <span>FX</span>
+          </button>
 
           <div className="popover-anchor" ref={audioAnchorRef}>
             <div className="audio-pill">
@@ -1471,49 +1497,18 @@ export default function App() {
                   <div className="popover-row">
                     <span>Compensación de latencia</span>
                     <div className="latency-inline">
-                      <div className="num-stepper">
-                        <button
-                          type="button"
-                          className="step-btn"
-                          onClick={() =>
-                            handleUpdateProject({
-                              latencyCompensationMs: Math.max(
-                                0,
-                                Math.round((project.latencyCompensationMs - 1) * 10) / 10
-                              ),
-                            })
-                          }
-                        >
-                          −
-                        </button>
-                        <input
-                          type="number"
-                          className="stepper-input"
-                          min={0}
-                          max={250}
-                          step={0.5}
-                          value={project.latencyCompensationMs}
-                          onChange={(e) =>
-                            handleUpdateProject({
-                              latencyCompensationMs: parseFloat(e.target.value) || 0,
-                            })
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="step-btn"
-                          onClick={() =>
-                            handleUpdateProject({
-                              latencyCompensationMs: Math.min(
-                                250,
-                                Math.round((project.latencyCompensationMs + 1) * 10) / 10
-                              ),
-                            })
-                          }
-                        >
-                          +
-                        </button>
-                      </div>
+                      <NumberStepper
+                        value={project.latencyCompensationMs}
+                        min={0}
+                        max={250}
+                        step={1}
+                        shiftStep={5}
+                        decimals={1}
+                        ariaLabel="Compensación de latencia en milisegundos"
+                        onChange={(latencyCompensationMs) =>
+                          handleUpdateProject({ latencyCompensationMs })
+                        }
+                      />
                       <span className="unit-ms">ms</span>
                     </div>
                   </div>
@@ -1543,7 +1538,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace Body: Zoomable/Scrollable Arrangement + Docked or Floating FX Inspector */}
+      {/* Main Workspace Body: Zoomable/Scrollable Arrangement + Docked or Floating FX Window */}
       <div className="workspace-body">
         <div className="workspace-stage">
           {/* Full-height draggable column splitter between Track Headers and Waveforms */}
@@ -1604,6 +1599,7 @@ export default function App() {
                       index={idx}
                       accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
                       selected={selectedTrackId === track.id}
+                      isEditingFx={fxTarget === track.id}
                       isRecordingThis={isRecordingThis}
                       isSavingThis={isSavingThis}
                       anyRecording={isRecordingSession || Boolean(savingTake)}
@@ -1628,9 +1624,12 @@ export default function App() {
                       onSelect={() => setSelectedTrackId(track.id)}
                       onOpenTrackFx={() => {
                         setSelectedTrackId(track.id);
-                        setFxScope("track");
-                        setShowFxInspector(true);
-                        setFxFocusPulse((k) => k + 1);
+                        if (fxTarget === track.id) {
+                          setFxTarget(null);
+                        } else {
+                          setFxTarget(track.id);
+                          setFxFocusPulse((k) => k + 1);
+                        }
                       }}
                       onToggleTrackFxBypass={() => {
                         void handleUpdateTrackFx(track.id, {
@@ -1652,6 +1651,9 @@ export default function App() {
                           setProject(updated);
                           if (selectedTrackId === track.id) {
                             setSelectedTrackId(updated.tracks[0]?.id ?? null);
+                          }
+                          if (fxTarget === track.id) {
+                            setFxTarget(null);
                           }
                         } catch (e) {
                           flashStatus(`Error eliminando pista: ${e}`);
@@ -1739,21 +1741,22 @@ export default function App() {
           )}
         </div>
 
-        {showFxInspector && (() => {
-          const selIdx = project.tracks.findIndex((t) => t.id === selectedTrackId);
-          const selectedTrack =
-            selIdx >= 0 ? project.tracks[selIdx] : project.tracks[0] ?? null;
-          const selColor =
-            selIdx >= 0
-              ? TRACK_COLORS[selIdx % TRACK_COLORS.length]
+        {fxTarget !== null && (() => {
+          const isGlobal = fxTarget === "global";
+          const targetIdx = isGlobal
+            ? -1
+            : project.tracks.findIndex((t) => t.id === fxTarget);
+          const targetTrack = targetIdx >= 0 ? project.tracks[targetIdx] : null;
+          const targetColor =
+            targetIdx >= 0
+              ? TRACK_COLORS[targetIdx % TRACK_COLORS.length]
               : TRACK_COLORS[0];
+
           return (
             <FxInspector
               project={project}
-              selectedTrack={selectedTrack}
-              selectedTrackColor={selColor}
-              scope={fxScope}
-              onScopeChange={setFxScope}
+              targetTrack={targetTrack}
+              targetTrackColor={targetColor}
               mode={fxPanelMode}
               onModeChange={setFxPanelMode}
               dockWidth={fxDockWidth}
@@ -1771,7 +1774,7 @@ export default function App() {
               onCaptureNoiseProfile={handleCaptureNoiseProfile}
               onCancelNoiseCapture={handleCancelNoiseCapture}
               onClearNoiseProfile={handleClearNoiseProfile}
-              onClose={() => setShowFxInspector(false)}
+              onClose={() => setFxTarget(null)}
             />
           );
         })()}

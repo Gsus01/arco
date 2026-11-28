@@ -350,13 +350,18 @@ where
 
     for (idx, (track, wav_path)) in audible_tracks.into_iter().enumerate() {
         let base_p = 0.08 + (idx as f32 / total_tracks as f32) * 0.42;
-        let track_bypassed = project.fx_bypass || track.fx.bypass;
-        let effective_denoise = track
-            .fx
-            .denoise_override
-            .as_ref()
-            .unwrap_or(&project.denoise);
-        let apply_dn = !track_bypassed && effective_denoise.enabled;
+        let apply_dn = if track.fx.bypass {
+            false
+        } else if track.fx.use_custom {
+            track.fx.denoise.enabled
+        } else {
+            !project.fx_bypass && project.denoise.enabled
+        };
+        let effective_denoise = if track.fx.use_custom {
+            &track.fx.denoise
+        } else {
+            &project.denoise
+        };
 
         if apply_dn {
             on_progress(
@@ -377,8 +382,8 @@ where
             raw_samples
         };
 
-        // Per-track real-time chain (EQ -> Compressor)
-        if !track_bypassed {
+        // Per-track independent chain (EQ -> Compressor) when using custom FX
+        if !track.fx.bypass && track.fx.use_custom {
             if track.fx.eq.enabled {
                 let mut eq = ThreeBandEq::new(sr);
                 for s in &mut samples {
@@ -407,54 +412,82 @@ where
 
     on_progress(0.55, "Mezclando pistas...");
 
-    let use_reverb = !project.fx_bypass && project.reverb.enabled && project.reverb.mix > 0.001;
-    let tail_samples = if use_reverb {
+    let has_global_tracks = active_buffers
+        .iter()
+        .any(|(t, _, _)| !t.fx.bypass && !t.fx.use_custom);
+    let use_global_reverb =
+        has_global_tracks && !project.fx_bypass && project.reverb.enabled && project.reverb.mix > 0.001;
+    let any_custom_reverb = active_buffers.iter().any(|(t, _, _)| {
+        !t.fx.bypass && t.fx.use_custom && t.fx.reverb.enabled && t.fx.reverb.mix > 0.001
+    });
+    let tail_samples = if use_global_reverb || any_custom_reverb {
         (sr as f32 * 2.5) as usize
     } else {
         0
     };
     let total_len = max_end + tail_samples;
 
-    let mut left = vec![0.0_f32; total_len];
-    let mut right = vec![0.0_f32; total_len];
-    let mut rev_send_l = if use_reverb {
-        vec![0.0_f32; total_len]
-    } else {
-        Vec::new()
-    };
-    let mut rev_send_r = if use_reverb {
-        vec![0.0_f32; total_len]
-    } else {
-        Vec::new()
-    };
+    let mut global_l = vec![0.0_f32; total_len];
+    let mut global_r = vec![0.0_f32; total_len];
+    let mut direct_l = vec![0.0_f32; total_len];
+    let mut direct_r = vec![0.0_f32; total_len];
 
     for (track, samples, offset_samples) in &active_buffers {
         let (gl, gr) = pan_gains(track.pan);
         let gain_l = track.gain * gl;
         let gain_r = track.gain * gr;
-        let send = if track.fx.bypass {
-            0.0
-        } else {
-            track.fx.reverb_send.clamp(0.0, 1.5)
-        };
 
-        for (i, &s) in samples.iter().enumerate() {
-            let dst = i as i64 + *offset_samples;
-            if dst >= 0 && (dst as usize) < total_len {
-                let idx = dst as usize;
-                let tl = s * gain_l;
-                let tr = s * gain_r;
-                left[idx] += tl;
-                right[idx] += tr;
-                if use_reverb && send > 0.001 {
-                    rev_send_l[idx] += tl * send;
-                    rev_send_r[idx] += tr * send;
+        if track.fx.bypass {
+            for (i, &s) in samples.iter().enumerate() {
+                let dst = i as i64 + *offset_samples;
+                if dst >= 0 && (dst as usize) < total_len {
+                    let idx = dst as usize;
+                    direct_l[idx] += s * gain_l;
+                    direct_r[idx] += s * gain_r;
+                }
+            }
+        } else if track.fx.use_custom {
+            if track.fx.reverb.enabled && track.fx.reverb.mix > 0.001 {
+                let mut tr_rev = StereoReverb::new(sr);
+                let wet = track.fx.reverb.mix.clamp(0.0, 0.75);
+                let dry_scale = 1.0 - wet * 0.30;
+                let wet_scale = wet * 1.65;
+                for idx in 0..total_len {
+                    let src_i = idx as i64 - *offset_samples;
+                    let s = if src_i >= 0 && (src_i as usize) < samples.len() {
+                        samples[src_i as usize]
+                    } else {
+                        0.0
+                    };
+                    let tl = s * gain_l;
+                    let tr = s * gain_r;
+                    let (wl, wr) = tr_rev.process_wet_only(tl, tr, track.fx.reverb);
+                    direct_l[idx] += tl * dry_scale + wl * wet_scale;
+                    direct_r[idx] += tr * dry_scale + wr * wet_scale;
+                }
+            } else {
+                for (i, &s) in samples.iter().enumerate() {
+                    let dst = i as i64 + *offset_samples;
+                    if dst >= 0 && (dst as usize) < total_len {
+                        let idx = dst as usize;
+                        direct_l[idx] += s * gain_l;
+                        direct_r[idx] += s * gain_r;
+                    }
+                }
+            }
+        } else {
+            for (i, &s) in samples.iter().enumerate() {
+                let dst = i as i64 + *offset_samples;
+                if dst >= 0 && (dst as usize) < total_len {
+                    let idx = dst as usize;
+                    global_l[idx] += s * gain_l;
+                    global_r[idx] += s * gain_r;
                 }
             }
         }
     }
 
-    if use_reverb {
+    if use_global_reverb {
         on_progress(0.62, "Aplicando reverb de sala...");
         let mut reverb = StereoReverb::new(sr);
         let wet = project.reverb.mix.clamp(0.0, 0.75);
@@ -462,9 +495,9 @@ where
         let wet_scale = wet * 1.65;
         let step_notify = (total_len / 8).max(1);
         for i in 0..total_len {
-            let (wl, wr) = reverb.process_wet_only(rev_send_l[i], rev_send_r[i], project.reverb);
-            left[i] = left[i] * dry_scale + wl * wet_scale;
-            right[i] = right[i] * dry_scale + wr * wet_scale;
+            let (wl, wr) = reverb.process_wet_only(global_l[i], global_r[i], project.reverb);
+            global_l[i] = global_l[i] * dry_scale + wl * wet_scale;
+            global_r[i] = global_r[i] * dry_scale + wr * wet_scale;
             if i > 0 && i % step_notify == 0 {
                 let frac = i as f32 / total_len as f32;
                 on_progress(0.62 + frac * 0.22, "Aplicando reverb de sala...");
@@ -472,24 +505,32 @@ where
         }
     }
 
-    // Master EQ + Master Compressor
-    if !project.fx_bypass {
+    // Global EQ + Global Compressor (applied only to the Global bus)
+    if has_global_tracks && !project.fx_bypass {
         if project.master_eq.enabled {
             let mut eq_l = ThreeBandEq::new(sr);
             let mut eq_r = ThreeBandEq::new(sr);
             for i in 0..total_len {
-                left[i] = eq_l.process(left[i], project.master_eq);
-                right[i] = eq_r.process(right[i], project.master_eq);
+                global_l[i] = eq_l.process(global_l[i], project.master_eq);
+                global_r[i] = eq_r.process(global_r[i], project.master_eq);
             }
         }
         if project.master_compressor.enabled {
             let mut comp_l = SoftCompressor::new(sr);
             let mut comp_r = SoftCompressor::new(sr);
             for i in 0..total_len {
-                left[i] = comp_l.process(left[i], project.master_compressor);
-                right[i] = comp_r.process(right[i], project.master_compressor);
+                global_l[i] = comp_l.process(global_l[i], project.master_compressor);
+                global_r[i] = comp_r.process(global_r[i], project.master_compressor);
             }
         }
+    }
+
+    // Final stereo sum
+    let mut left = global_l;
+    let mut right = global_r;
+    for i in 0..total_len {
+        left[i] += direct_l[i];
+        right[i] += direct_r[i];
     }
 
     on_progress(0.88, "Ajustando nivel final...");

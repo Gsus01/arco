@@ -85,7 +85,8 @@ pub struct LoadedTrack {
     pub solo: bool,
     pub offset_samples: i64,
     pub fx_bypass: bool,
-    pub reverb_send: f32,
+    pub use_custom: bool,
+    pub reverb: ReverbSettings,
     pub eq: EqSettings,
     pub compressor: CompressorSettings,
     pub samples: Arc<Vec<f32>>,
@@ -1086,6 +1087,7 @@ fn build_input_stream(
 
 struct TrackDspState {
     track_id: String,
+    reverb: StereoReverb,
     eq: ThreeBandEq,
     comp: SoftCompressor,
 }
@@ -1114,6 +1116,7 @@ impl MasterDspState {
     fn reset(&mut self) {
         self.reverb.clear();
         for d in &mut self.track_dsps {
+            d.reverb.clear();
             d.eq.reset();
             d.comp.reset();
         }
@@ -1133,6 +1136,7 @@ impl MasterDspState {
             } else {
                 next.push(TrackDspState {
                     track_id: tr.id.clone(),
+                    reverb: StereoReverb::new(sr),
                     eq: ThreeBandEq::new(sr),
                     comp: SoftCompressor::new(sr),
                 });
@@ -1202,10 +1206,10 @@ fn render_stereo_frame(
             (click, click)
         }
         TransportMode::Playing | TransportMode::Recording => {
-            let mut dry_l = 0.0_f32;
-            let mut dry_r = 0.0_f32;
-            let mut send_l = 0.0_f32;
-            let mut send_r = 0.0_f32;
+            let mut global_l = 0.0_f32;
+            let mut global_r = 0.0_f32;
+            let mut direct_l = 0.0_f32;
+            let mut direct_r = 0.0_f32;
             let pos = *playhead;
 
             if pos >= 0 {
@@ -1221,8 +1225,17 @@ fn render_stereo_frame(
                         0.0
                     };
 
-                    let track_bypassed = fx_bypass || tr.fx_bypass;
-                    if !track_bypassed {
+                    let (gl, gr) = pan_gains(tr.pan);
+
+                    if tr.fx_bypass {
+                        // Track FX explicitly OFF -> 100% raw dry audio, bypasses global & custom FX
+                        if s != 0.0 {
+                            let g = s * tr.gain;
+                            direct_l += g * gl;
+                            direct_r += g * gr;
+                        }
+                    } else if tr.use_custom {
+                        // Track has its own independent 4-module FX chain (denoise already applied to buffer)
                         if let Some(tr_dsp) = dsp.track_dsps.get_mut(i) {
                             if tr.eq.enabled {
                                 s = tr_dsp.eq.process(s, tr.eq);
@@ -1234,37 +1247,43 @@ fn render_stereo_frame(
                                         out_track_gr.max(tr_dsp.comp.last_gain_reduction_db());
                                 }
                             }
+                            let g = s * tr.gain;
+                            let tl = g * gl;
+                            let tr_val = g * gr;
+                            if tr.reverb.enabled && tr.reverb.mix > 0.0001 {
+                                let (wl, wr) =
+                                    tr_dsp.reverb.process_wet_only(tl, tr_val, tr.reverb);
+                                let wet = tr.reverb.mix.clamp(0.0, 0.75);
+                                let dry_scale = 1.0 - wet * 0.30;
+                                direct_l += tl * dry_scale + wl * wet * 1.65;
+                                direct_r += tr_val * dry_scale + wr * wet * 1.65;
+                            } else {
+                                direct_l += tl;
+                                direct_r += tr_val;
+                            }
                         }
-                    }
-
-                    if s != 0.0 {
-                        let g = s * tr.gain;
-                        let (gl, gr) = pan_gains(tr.pan);
-                        let tl = g * gl;
-                        let tr_val = g * gr;
-                        dry_l += tl;
-                        dry_r += tr_val;
-                        let send = if track_bypassed {
-                            0.0
-                        } else {
-                            tr.reverb_send.clamp(0.0, 1.5)
-                        };
-                        if send > 0.001 {
-                            send_l += tl * send;
-                            send_r += tr_val * send;
+                    } else {
+                        // Track follows Global FX bus
+                        if s != 0.0 {
+                            let g = s * tr.gain;
+                            global_l += g * gl;
+                            global_r += g * gr;
                         }
                     }
                 }
             }
 
-            let (mut out_l, mut out_r) = if !fx_bypass {
+            let (proc_global_l, proc_global_r) = if !fx_bypass {
                 let (mut l, mut r) = if reverb_settings.enabled && reverb_settings.mix > 0.0001 {
-                    let (wl, wr) = dsp.reverb.process_wet_only(send_l, send_r, reverb_settings);
+                    let (wl, wr) = dsp.reverb.process_wet_only(global_l, global_r, reverb_settings);
                     let wet = reverb_settings.mix.clamp(0.0, 0.75);
                     let dry_scale = 1.0 - wet * 0.30;
-                    (dry_l * dry_scale + wl * wet * 1.65, dry_r * dry_scale + wr * wet * 1.65)
+                    (
+                        global_l * dry_scale + wl * wet * 1.65,
+                        global_r * dry_scale + wr * wet * 1.65,
+                    )
                 } else {
-                    (dry_l, dry_r)
+                    (global_l, global_r)
                 };
 
                 if master_eq.enabled {
@@ -1282,8 +1301,11 @@ fn render_stereo_frame(
                 }
                 (l, r)
             } else {
-                (dry_l, dry_r)
+                (global_l, global_r)
             };
+
+            let mut out_l = proc_global_l + direct_l;
+            let mut out_r = proc_global_r + direct_r;
 
             if metro_enabled {
                 let click = sample_at(pos, metro_params);

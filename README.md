@@ -15,10 +15,10 @@ Construido con **Tauri v2** (motor de audio en **Rust** + interfaz en **React/Ty
   - Espera previa configurable (0–5 s) + cuenta atrás musical (0–2 compases) con HUD flotante sin saltos de diseño y **forma de onda en tiempo real**.
   - Múltiples tomas por pista, controles de volumen (dB), paneo rotatorio, Mute, Solo y ajuste fino de desfase (`ms`).
   - **Calibración automática de latencia** mediante 4 *chirps* en cuadratura invariantes a fase.
-- **Rack modular de efectos no destructivos (Mezcla global y por pista):**
-  - **Ventana flotante o panel lateral anclable de Efectos (`E`)** redimensionable (con vista automática a 2 columnas al ensanchar), con comparación **Audio original (`B`)** y vúmetro de salida estéreo en directo.
-  - **Indicador de 3 estados por pista (`Sin FX` / `Global` / `Propios`)** con encendido directo desde la pista.
-  - **Reverb de sala** compartida (Estudio / Cámara / Auditorio) con gráfica de decaimiento y **envío independiente por pista** (`0%` seco a `150%` fondo).
+- **Rack modular de FX no destructivos (Global y por pista):**
+  - **Ventana flotante o panel lateral anclable de FX (`E`)** redimensionable (con vista automática a 2 columnas al ensanchar), idéntica tanto para FX globales como para los FX propios de cada pista (con botón **Igualar a global** y vúmetro de salida estéreo en directo).
+  - **Botón `FX` con 3 estados por color en cada pista:** gris (desactivados), violeta (globales) y azul cian (propios de esa pista), con interruptor `⏻` directo en la pista y bloqueo automático de controles cuando están apagados.
+  - **Reverb de sala** (Estudio / Cámara / Auditorio) con gráfica de decaimiento, independiente para global o por pista.
   - **Reducción de ruido espectral** (STFT + filtro graves 150 Hz) procesada en paralelo en segundo plano, con **espectro visual de 48 bandas**, medición del suelo de ruido en dBFS y captura cancelable de 2 s.
   - **Ecualizador de 3 bandas** (Cuerpo / Presencia / Brillo) con curva de respuesta en tiempo real y presets acústicos.
   - **Compresor musical** (*soft-knee*) con medidor de reducción en directo.

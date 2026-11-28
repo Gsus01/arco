@@ -6,6 +6,7 @@ import {
   getTrackFxState,
   projectHasGlobalFx,
 } from "./fx/FxInspector";
+import { NumberStepper } from "./NumberStepper";
 import { PanKnob } from "./PanKnob";
 import { WaveformCanvas } from "./WaveformCanvas";
 
@@ -15,6 +16,7 @@ interface TrackRowProps {
   index: number;
   accentColor: string;
   selected: boolean;
+  isEditingFx: boolean;
   isRecordingThis: boolean;
   isSavingThis: boolean;
   anyRecording: boolean;
@@ -57,6 +59,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   index,
   accentColor,
   selected,
+  isEditingFx,
   isRecordingThis,
   isSavingThis,
   anyRecording,
@@ -101,17 +104,19 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const fxState = getTrackFxState(track);
   const globalFxOn = projectHasGlobalFx(project);
   const fxTooltip = describeTrackFx(track, project);
-  const fxVisualClass = project.fxBypass
-    ? "fx-global-muted"
-    : fxState === "off"
-    ? "fx-off"
-    : fxState === "custom"
-    ? "fx-custom"
-    : globalFxOn
-    ? "fx-global-on"
-    : "fx-global-idle";
-  const fxLabel =
-    fxState === "off" ? "Sin FX" : fxState === "custom" ? "Propios" : "Global";
+
+  // Pure 3-state color language — label ALWAYS reads "FX"!
+  // Gray = Off · Violet = Global · Cyan = Custom
+  const fxVisualClass =
+    fxState === "off"
+      ? "fx-off"
+      : fxState === "custom"
+      ? "fx-custom"
+      : project.fxBypass
+      ? "fx-off"
+      : globalFxOn
+      ? "fx-global-on"
+      : "fx-global-idle";
 
   return (
     <div
@@ -178,45 +183,17 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                     <div className="popover-section">
                       <div className="popover-row">
                         <span>Desfase (ms)</span>
-                        <div className="num-stepper">
-                          <button
-                            type="button"
-                            className="step-btn"
-                            onClick={() =>
-                              onUpdate({
-                                offsetMs: Math.max(-150, Math.round(track.offsetMs) - 1),
-                              })
-                            }
-                            title="Adelantar 1 ms"
-                          >
-                            −
-                          </button>
-                          <input
-                            type="number"
-                            className="stepper-input"
-                            min={-150}
-                            max={150}
-                            step={1}
-                            value={Math.round(track.offsetMs)}
-                            onChange={(e) =>
-                              onUpdate({
-                                offsetMs: parseFloat(e.target.value) || 0,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="step-btn"
-                            onClick={() =>
-                              onUpdate({
-                                offsetMs: Math.min(150, Math.round(track.offsetMs) + 1),
-                              })
-                            }
-                            title="Atrasar 1 ms"
-                          >
-                            +
-                          </button>
-                        </div>
+                        <NumberStepper
+                          value={Math.round(track.offsetMs)}
+                          min={-150}
+                          max={150}
+                          step={1}
+                          shiftStep={5}
+                          ariaLabel="Desfase en milisegundos"
+                          minusTitle="Adelantar 1 ms"
+                          plusTitle="Atrasar 1 ms"
+                          onChange={(offsetMs) => onUpdate({ offsetMs })}
+                        />
                       </div>
                       <div className="popover-hint">
                         Alineación fina de la pista (+ atrasa, − adelanta).
@@ -318,8 +295,13 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               </span>
             )}
 
-            {/* 3-State Split Track FX Pill: Power Toggle + State Label */}
-            <div className={`track-fx-split ${fxVisualClass}`} title={fxTooltip}>
+            {/* Color-coded 3-state FX button: ALWAYS reads "FX" */}
+            <div
+              className={`track-fx-split ${fxVisualClass} ${
+                isEditingFx ? "editing" : ""
+              }`}
+              title={fxTooltip}
+            >
               <button
                 type="button"
                 className="track-fx-power"
@@ -329,8 +311,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 }}
                 title={
                   track.fx.bypass
-                    ? "Reactivar efectos en esta pista"
-                    : "Desactivar efectos en esta pista (escuchar original)"
+                    ? `Activar FX en ${track.name}`
+                    : `Desactivar FX en ${track.name}`
                 }
               >
                 <Power size={9.5} />
@@ -343,7 +325,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                   onOpenTrackFx();
                 }}
               >
-                {fxLabel}
+                FX
               </button>
             </div>
           </div>

@@ -15,6 +15,7 @@ import type {
   DenoiseSettings,
   EqSettings,
   Project,
+  ReverbSettings,
   TelemetrySnapshot,
   Track,
 } from "../../types";
@@ -23,7 +24,6 @@ import { FxModuleCard } from "./FxModuleCard";
 import { NoiseSpectrumCanvas } from "./NoiseSpectrumCanvas";
 import { ReverbDecaySvg } from "./ReverbDecaySvg";
 
-export type FxScope = "global" | "track";
 export type FxPanelMode = "floating" | "docked";
 export type TrackFxState = "off" | "global" | "custom";
 
@@ -36,10 +36,8 @@ export interface FxFloatRect {
 
 interface FxInspectorProps {
   project: Project;
-  selectedTrack: Track | null;
-  selectedTrackColor: string;
-  scope: FxScope;
-  onScopeChange: (scope: FxScope) => void;
+  targetTrack: Track | null; // null = Global FX; Track = Per-track FX
+  targetTrackColor: string;
   mode: FxPanelMode;
   onModeChange: (mode: FxPanelMode) => void;
   dockWidth: number;
@@ -81,12 +79,7 @@ const COMP_PRESETS = [
 ];
 
 export function trackHasCustomFx(track: Track): boolean {
-  return (
-    track.fx.eq.enabled ||
-    track.fx.compressor.enabled ||
-    track.fx.denoiseOverride !== null ||
-    Math.abs(track.fx.reverbSend - 1.0) > 0.04
-  );
+  return track.fx.useCustom;
 }
 
 export function projectHasGlobalFx(project: Project): boolean {
@@ -100,38 +93,51 @@ export function projectHasGlobalFx(project: Project): boolean {
 
 export function getTrackFxState(track: Track): TrackFxState {
   if (track.fx.bypass) return "off";
-  if (trackHasCustomFx(track)) return "custom";
+  if (track.fx.useCustom) return "custom";
   return "global";
 }
 
+function listEnabledModules(
+  reverb: ReverbSettings,
+  denoise: DenoiseSettings,
+  eq: EqSettings,
+  comp: CompressorSettings
+): string[] {
+  const parts: string[] = [];
+  if (reverb.enabled) parts.push("Reverb");
+  if (denoise.enabled) parts.push("Ruido");
+  if (eq.enabled) parts.push("EQ");
+  if (comp.enabled) parts.push("Compresor");
+  return parts;
+}
+
 export function describeTrackFx(track: Track, project: Project): string {
-  if (project.fxBypass) {
-    return "Todos los efectos están desactivados temporalmente (audio original). Clic para abrir Efectos.";
-  }
   if (track.fx.bypass) {
-    return "Sin efectos en esta pista (suena original). Clic para configurar.";
+    return `FX de ${track.name}: Desactivados · Clic para abrir`;
   }
-  if (trackHasCustomFx(track)) {
-    const parts: string[] = [];
-    if (track.fx.eq.enabled) parts.push("EQ");
-    if (track.fx.compressor.enabled) parts.push("Compresor");
-    if (Math.abs(track.fx.reverbSend - 1.0) > 0.04) {
-      parts.push(`Sala ${Math.round(track.fx.reverbSend * 100)}%`);
-    }
-    if (track.fx.denoiseOverride) {
-      parts.push(track.fx.denoiseOverride.enabled ? "Ruido propio" : "Sin ruido");
-    }
-    return `Efectos propios (${parts.join(" · ")}) · Clic para editar`;
+  if (track.fx.useCustom) {
+    const active = listEnabledModules(
+      track.fx.reverb,
+      track.fx.denoise,
+      track.fx.eq,
+      track.fx.compressor
+    );
+    return active.length > 0
+      ? `FX de ${track.name}: Propios (${active.join(" · ")}) · Clic para editar`
+      : `FX de ${track.name}: Propios (ninguno activo) · Clic para editar`;
   }
-  const globals: string[] = [];
-  if (project.reverb.enabled) globals.push("Reverb");
-  if (project.denoise.enabled) globals.push("Ruido");
-  if (project.masterEq.enabled) globals.push("EQ");
-  if (project.masterCompressor.enabled) globals.push("Compresor");
-  if (globals.length > 0) {
-    return `Usando efectos globales (${globals.join(" · ")}) · Clic para personalizar`;
+  if (project.fxBypass) {
+    return `FX de ${track.name}: Globales (apagados) · Clic para editar`;
   }
-  return "Usando mezcla global (ningún efecto activo) · Clic para abrir Efectos";
+  const globals = listEnabledModules(
+    project.reverb,
+    project.denoise,
+    project.masterEq,
+    project.masterCompressor
+  );
+  return globals.length > 0
+    ? `FX de ${track.name}: Globales (${globals.join(" · ")}) · Clic para personalizar`
+    : `FX de ${track.name}: Globales · Clic para editar`;
 }
 
 function formatSignedDb(v: number): string {
@@ -141,10 +147,8 @@ function formatSignedDb(v: number): string {
 
 export const FxInspector: React.FC<FxInspectorProps> = ({
   project,
-  selectedTrack,
-  selectedTrackColor,
-  scope,
-  onScopeChange,
+  targetTrack,
+  targetTrackColor,
   mode,
   onModeChange,
   dockWidth,
@@ -178,13 +182,87 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
   useEffect(() => {
     if (focusPulseKey <= 0) return;
     setPulsing(true);
-    const id = window.setTimeout(() => setPulsing(false), 720);
+    const id = window.setTimeout(() => setPulsing(false), 620);
     return () => window.clearTimeout(id);
   }, [focusPulseKey]);
 
-  const triggerCapture = async (trackId: string | null) => {
+  const isTrack = targetTrack !== null;
+  const targetId: string | null = targetTrack ? targetTrack.id : null;
+  const isCustomTrack = Boolean(targetTrack && targetTrack.fx.useCustom);
+
+  // Exact same 4 modules for Global AND Per-Track!
+  const reverb: ReverbSettings =
+    targetTrack && targetTrack.fx.useCustom ? targetTrack.fx.reverb : project.reverb;
+  const denoise: DenoiseSettings =
+    targetTrack && targetTrack.fx.useCustom ? targetTrack.fx.denoise : project.denoise;
+  const eq: EqSettings =
+    targetTrack && targetTrack.fx.useCustom ? targetTrack.fx.eq : project.masterEq;
+  const comp: CompressorSettings =
+    targetTrack && targetTrack.fx.useCustom
+      ? targetTrack.fx.compressor
+      : project.masterCompressor;
+  const grDb =
+    targetTrack && targetTrack.fx.useCustom
+      ? telemetry.trackGrDb
+      : telemetry.masterGrDb;
+  const eqAccent = isTrack ? targetTrackColor : "#38bdf8";
+
+  const isPowerOn = targetTrack
+    ? !targetTrack.fx.bypass
+    : !project.fxBypass;
+  const cardsDimmed = targetTrack
+    ? targetTrack.fx.bypass || (!targetTrack.fx.useCustom && project.fxBypass)
+    : project.fxBypass;
+
+  useEffect(() => {
+    if (cardsDimmed && capturingTarget !== null) {
+      onCancelNoiseCapture();
+    }
+  }, [cardsDimmed, capturingTarget, onCancelNoiseCapture]);
+
+  const updateReverb = (next: ReverbSettings) => {
+    if (targetTrack) {
+      onUpdateTrackFx(targetTrack.id, { bypass: false, reverb: next });
+    } else {
+      onUpdateProject({ reverb: next });
+    }
+  };
+
+  const updateDenoise = (patch: DenoisePatch) => {
+    if (targetTrack) {
+      onUpdateTrackFx(targetTrack.id, { bypass: false, denoise: patch });
+    } else {
+      onUpdateProject({ denoise: patch });
+    }
+  };
+
+  const updateEq = (next: EqSettings) => {
+    if (targetTrack) {
+      onUpdateTrackFx(targetTrack.id, { bypass: false, eq: next });
+    } else {
+      onUpdateProject({ masterEq: next });
+    }
+  };
+
+  const updateComp = (next: CompressorSettings) => {
+    if (targetTrack) {
+      onUpdateTrackFx(targetTrack.id, { bypass: false, compressor: next });
+    } else {
+      onUpdateProject({ masterCompressor: next });
+    }
+  };
+
+  const togglePower = () => {
+    if (targetTrack) {
+      onUpdateTrackFx(targetTrack.id, { bypass: !targetTrack.fx.bypass });
+    } else {
+      onUpdateProject({ fxBypass: !project.fxBypass });
+    }
+  };
+
+  const triggerCapture = async () => {
     if (isRecordingSession || capturingTarget !== null) return;
-    setCapturingTarget(trackId ?? "global");
+    setCapturingTarget(targetId ?? "global");
     setCaptureProgress(0);
     const start = performance.now();
     timerRef.current = window.setInterval(() => {
@@ -192,7 +270,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
       setCaptureProgress(Math.min(0.98, elapsed));
     }, 45);
     try {
-      await onCaptureNoiseProfile(trackId);
+      await onCaptureNoiseProfile(targetId);
       setCaptureProgress(1);
     } finally {
       if (timerRef.current !== null) {
@@ -291,285 +369,19 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
     window.addEventListener("pointerup", onUp);
   };
 
-  // Helper that also auto-reactivates track FX if the user edits a control while track was in "Sin FX"
-  const editTrackFx = (trackId: string, patch: TrackFxPatch) => {
-    onUpdateTrackFx(trackId, { bypass: false, ...patch });
-  };
-
-  const renderEqBody = (
-    eq: EqSettings,
-    onChange: (next: EqSettings) => void,
-    accent: string
-  ) => (
-    <>
-      <EqCurveSvg eq={eq} accentColor={accent} />
-
-      <div className="preset-row five-col">
-        {EQ_PRESETS.map((p) => {
-          const isMatch =
-            eq.enabled &&
-            Math.abs(eq.lowDb - p.lowDb) < 0.2 &&
-            Math.abs(eq.midDb - p.midDb) < 0.2 &&
-            Math.abs(eq.highDb - p.highDb) < 0.2;
-          return (
-            <button
-              key={p.id}
-              className={`preset-chip ${isMatch ? "active" : ""}`}
-              onClick={() =>
-                onChange({
-                  enabled: p.id !== "flat" ? true : eq.enabled,
-                  lowDb: p.lowDb,
-                  midDb: p.midDb,
-                  highDb: p.highDb,
-                })
-              }
-            >
-              {p.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <label className="fx-slider-row">
-        <span>Cuerpo</span>
-        <input
-          type="range"
-          className="studio-fader"
-          min={-6}
-          max={6}
-          step={0.5}
-          value={eq.lowDb}
-          onDoubleClick={() => onChange({ ...eq, lowDb: 0 })}
-          onChange={(e) =>
-            onChange({ ...eq, enabled: true, lowDb: parseFloat(e.target.value) })
-          }
-        />
-        <span className="fx-val">{formatSignedDb(eq.lowDb)}</span>
-      </label>
-
-      <label className="fx-slider-row">
-        <span>Presencia</span>
-        <input
-          type="range"
-          className="studio-fader"
-          min={-6}
-          max={6}
-          step={0.5}
-          value={eq.midDb}
-          onDoubleClick={() => onChange({ ...eq, midDb: 0 })}
-          onChange={(e) =>
-            onChange({ ...eq, enabled: true, midDb: parseFloat(e.target.value) })
-          }
-        />
-        <span className="fx-val">{formatSignedDb(eq.midDb)}</span>
-      </label>
-
-      <label className="fx-slider-row">
-        <span>Brillo</span>
-        <input
-          type="range"
-          className="studio-fader"
-          min={-6}
-          max={6}
-          step={0.5}
-          value={eq.highDb}
-          onDoubleClick={() => onChange({ ...eq, highDb: 0 })}
-          onChange={(e) =>
-            onChange({ ...eq, enabled: true, highDb: parseFloat(e.target.value) })
-          }
-        />
-        <span className="fx-val">{formatSignedDb(eq.highDb)}</span>
-      </label>
-    </>
+  const isCapturingThis = capturingTarget === (targetId ?? "global");
+  const hasNoiseProfile = Boolean(
+    denoise.profileMeta && denoise.profileMeta.spectrumBands.length > 0
   );
-
-  const renderCompressorBody = (
-    comp: CompressorSettings,
-    grDb: number,
-    onChange: (next: CompressorSettings) => void
-  ) => {
-    const grPct = Math.min(100, (grDb / 12) * 100);
-    return (
-      <>
-        <div className="gr-meter-row" title="Reducción de volumen en tiempo real">
-          <span className="gr-label">RED</span>
-          <div className="gr-track">
-            <div className="gr-fill" style={{ width: `${grPct}%` }} />
-          </div>
-          <span className="gr-val">
-            {grDb > 0.1 ? `−${grDb.toFixed(1)} dB` : "0.0 dB"}
-          </span>
-        </div>
-
-        <div className="preset-row">
-          {COMP_PRESETS.map((p) => {
-            const isMatch =
-              comp.enabled && Math.abs(comp.amount - p.amount) < 0.05;
-            return (
-              <button
-                key={p.id}
-                className={`preset-chip ${isMatch ? "active" : ""}`}
-                onClick={() =>
-                  onChange({
-                    enabled: true,
-                    amount: p.amount,
-                    makeupDb: p.makeupDb,
-                  })
-                }
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <label className="fx-slider-row">
-          <span>Cantidad</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0.05}
-            max={1.0}
-            step={0.05}
-            value={comp.amount}
-            onChange={(e) =>
-              onChange({
-                ...comp,
-                enabled: true,
-                amount: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{Math.round(comp.amount * 100)}%</span>
-        </label>
-
-        <label className="fx-slider-row">
-          <span>Salida</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={-3}
-            max={6}
-            step={0.5}
-            value={comp.makeupDb}
-            onDoubleClick={() => onChange({ ...comp, makeupDb: 0 })}
-            onChange={(e) =>
-              onChange({
-                ...comp,
-                enabled: true,
-                makeupDb: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{formatSignedDb(comp.makeupDb)}</span>
-        </label>
-      </>
-    );
-  };
-
-  const renderDenoiseBody = (
-    denoise: DenoiseSettings,
-    trackId: string | null,
-    onPatch: (patch: DenoisePatch) => void
-  ) => {
-    const isCapturingThis = capturingTarget === (trackId ?? "global");
-    const hasProfile = Boolean(
-      denoise.profileMeta && denoise.profileMeta.spectrumBands.length > 0
-    );
-    return (
-      <>
-        <NoiseSpectrumCanvas
-          denoise={denoise}
-          capturing={isCapturingThis}
-          captureProgress={captureProgress}
-          processing={processingDenoise}
-        />
-
-        <label className="fx-slider-row">
-          <span>Intensidad</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0.1}
-            max={1.0}
-            step={0.05}
-            value={denoise.strength}
-            onChange={(e) =>
-              onDenoiseStrengthChange(parseFloat(e.target.value), trackId)
-            }
-          />
-          <span className="fx-val">{Math.round(denoise.strength * 100)}%</span>
-        </label>
-
-        <div className="popover-row">
-          <span>Filtro graves 150 Hz</span>
-          <button
-            className={`switch-pill ${denoise.highPassEnabled ? "on" : ""}`}
-            onClick={() => onPatch({ highPassEnabled: !denoise.highPassEnabled })}
-          >
-            {denoise.highPassEnabled ? "ON" : "OFF"}
-          </button>
-        </div>
-
-        <div className="noise-actions-row">
-          {isCapturingThis ? (
-            <>
-              <div className="noise-capturing-pill">
-                <Loader2 size={13} className="spin" />
-                <span>
-                  Escuchando silencio... {(captureProgress * 2).toFixed(1)} s
-                </span>
-              </div>
-              <button
-                className="btn-cancel-capture"
-                onClick={onCancelNoiseCapture}
-                title="Cancelar captura de ruido"
-              >
-                <X size={13} />
-                <span>Cancelar</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                className="btn-calibrate-full"
-                disabled={isRecordingSession || capturingTarget !== null}
-                onClick={() => void triggerCapture(trackId)}
-              >
-                <Mic size={13} />
-                <span>
-                  {hasProfile
-                    ? "Recapturar perfil (2 s)"
-                    : "Capturar perfil (2 s)"}
-                </span>
-              </button>
-              {hasProfile && (
-                <button
-                  className="btn-clear-profile"
-                  disabled={capturingTarget !== null}
-                  onClick={() => void onClearNoiseProfile(trackId)}
-                  title="Volver al perfil automático"
-                >
-                  Auto
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      </>
-    );
-  };
-
+  const grPct = Math.min(100, (grDb / 12) * 100);
   const outPctL = Math.min(100, Math.round(Math.pow(telemetry.outputPeakL, 0.55) * 100));
   const outPctR = Math.min(100, Math.round(Math.pow(telemetry.outputPeakR, 0.55) * 100));
 
-  const effectiveScope: FxScope =
-    scope === "track" && selectedTrack ? "track" : "global";
-
-  const trackState: TrackFxState = selectedTrack
-    ? getTrackFxState(selectedTrack)
+  const powerColorClass = !isPowerOn
+    ? "off"
+    : isTrack && isCustomTrack
+    ? "custom"
     : "global";
-  const trackCustom = selectedTrack ? trackHasCustomFx(selectedTrack) : false;
 
   const panelStyle: React.CSSProperties =
     mode === "floating"
@@ -593,11 +405,11 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
         <div
           className="fx-dock-resizer"
           onPointerDown={handleDockResizeStart}
-          title="Arrastra para redimensionar el panel de efectos"
+          title="Arrastra para redimensionar el panel"
         />
       )}
 
-      {/* Inspector Header (also drag handle when floating) */}
+      {/* Single Clean Header Bar — Identical for Global & Track FX */}
       <div
         className={`fx-inspector-header ${mode === "floating" ? "draggable" : ""}`}
         onPointerDown={handleFloatDragStart}
@@ -606,7 +418,15 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {mode === "floating" && (
             <GripHorizontal size={13} className="fx-drag-grip" />
           )}
-          <span className="fx-inspector-title">Efectos</span>
+          {targetTrack && (
+            <span
+              className="scope-track-dot"
+              style={{ backgroundColor: targetTrackColor }}
+            />
+          )}
+          <span className="fx-inspector-title">
+            {targetTrack ? `FX · ${targetTrack.name}` : "FX · Global"}
+          </span>
           {processingDenoise && (
             <span className="fx-header-busy" title="Aplicando reducción de ruido">
               <Loader2 size={11} className="spin" />
@@ -615,16 +435,33 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
         </div>
 
         <div className="fx-header-actions">
+          {targetTrack && isCustomTrack && (
+            <button
+              className="fx-reset-track-btn"
+              onClick={() =>
+                onUpdateTrackFx(targetTrack.id, { resetAll: true })
+              }
+              title="Restablecer para igualar a los FX globales"
+            >
+              <RotateCcw size={11} />
+              <span>Igualar a global</span>
+            </button>
+          )}
+
           <button
-            className={`original-toggle-btn ${project.fxBypass ? "active" : ""}`}
-            onClick={() => onUpdateProject({ fxBypass: !project.fxBypass })}
+            className={`fx-master-power ${powerColorClass}`}
+            onClick={togglePower}
             title={
-              project.fxBypass
-                ? "Pulsa para volver a escuchar con efectos (B)"
-                : "Escuchar el audio original sin ningún efecto para comparar (B)"
+              targetTrack
+                ? isPowerOn
+                  ? `Desactivar FX de ${targetTrack.name}`
+                  : `Activar FX de ${targetTrack.name}`
+                : isPowerOn
+                ? "Desactivar FX globales (B)"
+                : "Activar FX globales (B)"
             }
           >
-            {project.fxBypass ? "Audio original" : "Sin efectos"}
+            <Power size={12} />
           </button>
 
           <button
@@ -649,483 +486,365 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
         </div>
       </div>
 
-      {/* Scope Switcher: Global Mix vs Selected Track */}
-      <div className="fx-scope-bar">
-        <button
-          className={`fx-scope-tab ${effectiveScope === "global" ? "active" : ""}`}
-          onClick={() => onScopeChange("global")}
-        >
-          Mezcla global
-        </button>
-        <button
-          className={`fx-scope-tab ${effectiveScope === "track" ? "active" : ""}`}
-          disabled={!selectedTrack}
-          onClick={() => onScopeChange("track")}
-        >
-          {selectedTrack ? (
-            <>
-              <span
-                className="scope-track-dot"
-                style={{ backgroundColor: selectedTrackColor }}
-              />
-              <span className="scope-track-name">{selectedTrack.name}</span>
-            </>
-          ) : (
-            <span>Pista</span>
-          )}
-        </button>
-      </div>
-
-      {project.fxBypass && (
-        <div className="fx-bypass-banner">
-          <span>Escuchando audio original (efectos desactivados).</span>
-          <button
-            className="banner-restore-btn"
-            onClick={() => onUpdateProject({ fxBypass: false })}
-          >
-            Reactivar
-          </button>
-        </div>
-      )}
-
-      {/* Modular Rack Body (responsive 1-col or 2-col when widened!) */}
+      {/* Identical 4-Module FX Rack Body */}
       <div className="fx-rack-scroll">
-        {effectiveScope === "global" ? (
-          <div className="fx-cards-grid">
-            {/* 1. Global Room Reverb */}
-            <FxModuleCard
-              title="Reverb de sala"
-              enabled={project.reverb.enabled}
-              bypassed={project.fxBypass}
-              onToggleEnabled={() =>
-                onUpdateProject({
-                  reverb: { ...project.reverb, enabled: !project.reverb.enabled },
-                })
-              }
-            >
-              <ReverbDecaySvg reverb={project.reverb} />
-              <div className="preset-row">
-                {REVERB_PRESETS.map((preset) => {
-                  const isMatch =
-                    project.reverb.enabled &&
-                    Math.abs(project.reverb.roomSize - preset.roomSize) < 0.04 &&
-                    Math.abs(project.reverb.mix - preset.mix) < 0.04;
-                  return (
-                    <button
-                      key={preset.id}
-                      className={`preset-chip ${isMatch ? "active" : ""}`}
-                      onClick={() =>
-                        onUpdateProject({
-                          reverb: {
-                            enabled: true,
-                            mix: preset.mix,
-                            roomSize: preset.roomSize,
-                            damping: preset.damping,
-                          },
-                        })
-                      }
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <label className="fx-slider-row">
-                <span>Mezcla</span>
-                <input
-                  type="range"
-                  className="studio-fader"
-                  min={0}
-                  max={0.65}
-                  step={0.01}
-                  value={project.reverb.mix}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      reverb: {
-                        ...project.reverb,
+        <div className="fx-cards-grid">
+          {/* 1. Reverb */}
+          <FxModuleCard
+            title="Reverb de sala"
+            enabled={reverb.enabled}
+            bypassed={cardsDimmed}
+            onToggleEnabled={() =>
+              updateReverb({ ...reverb, enabled: !reverb.enabled })
+            }
+          >
+            <ReverbDecaySvg reverb={reverb} />
+            <div className="preset-row">
+              {REVERB_PRESETS.map((preset) => {
+                const isMatch =
+                  reverb.enabled &&
+                  Math.abs(reverb.roomSize - preset.roomSize) < 0.04 &&
+                  Math.abs(reverb.mix - preset.mix) < 0.04;
+                return (
+                  <button
+                    key={preset.id}
+                    className={`preset-chip ${isMatch ? "active" : ""}`}
+                    onClick={() =>
+                      updateReverb({
                         enabled: true,
-                        mix: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                />
-                <span className="fx-val">
-                  {Math.round(project.reverb.mix * 100)}%
-                </span>
-              </label>
+                        mix: preset.mix,
+                        roomSize: preset.roomSize,
+                        damping: preset.damping,
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
 
-              <label className="fx-slider-row">
-                <span>Tamaño</span>
-                <input
-                  type="range"
-                  className="studio-fader"
-                  min={0.15}
-                  max={0.92}
-                  step={0.01}
-                  value={project.reverb.roomSize}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      reverb: {
-                        ...project.reverb,
-                        enabled: true,
-                        roomSize: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                />
-                <span className="fx-val">
-                  {Math.round(project.reverb.roomSize * 100)}%
-                </span>
-              </label>
+            <label className="fx-slider-row">
+              <span>Mezcla</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={0}
+                max={0.65}
+                step={0.01}
+                value={reverb.mix}
+                onChange={(e) =>
+                  updateReverb({
+                    ...reverb,
+                    enabled: true,
+                    mix: parseFloat(e.target.value),
+                  })
+                }
+              />
+              <span className="fx-val">{Math.round(reverb.mix * 100)}%</span>
+            </label>
 
-              <label className="fx-slider-row">
-                <span>Calidez</span>
-                <input
-                  type="range"
-                  className="studio-fader"
-                  min={0.05}
-                  max={0.9}
-                  step={0.01}
-                  value={project.reverb.damping}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      reverb: {
-                        ...project.reverb,
-                        enabled: true,
-                        damping: parseFloat(e.target.value),
-                      },
-                    })
-                  }
-                />
-                <span className="fx-val">
-                  {Math.round(project.reverb.damping * 100)}%
-                </span>
-              </label>
-            </FxModuleCard>
+            <label className="fx-slider-row">
+              <span>Tamaño</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={0.15}
+                max={0.92}
+                step={0.01}
+                value={reverb.roomSize}
+                onChange={(e) =>
+                  updateReverb({
+                    ...reverb,
+                    enabled: true,
+                    roomSize: parseFloat(e.target.value),
+                  })
+                }
+              />
+              <span className="fx-val">{Math.round(reverb.roomSize * 100)}%</span>
+            </label>
 
-            {/* 2. Global Noise Reduction */}
-            <FxModuleCard
-              title="Reducción de ruido"
-              enabled={project.denoise.enabled}
-              bypassed={project.fxBypass}
-              loading={processingDenoise}
-              onToggleEnabled={() =>
-                onUpdateProject({
-                  denoise: { enabled: !project.denoise.enabled },
-                })
-              }
-            >
-              {renderDenoiseBody(project.denoise, null, (patch) =>
-                onUpdateProject({ denoise: patch })
-              )}
-            </FxModuleCard>
+            <label className="fx-slider-row">
+              <span>Calidez</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={0.05}
+                max={0.9}
+                step={0.01}
+                value={reverb.damping}
+                onChange={(e) =>
+                  updateReverb({
+                    ...reverb,
+                    enabled: true,
+                    damping: parseFloat(e.target.value),
+                  })
+                }
+              />
+              <span className="fx-val">{Math.round(reverb.damping * 100)}%</span>
+            </label>
+          </FxModuleCard>
 
-            {/* 3. Master EQ */}
-            <FxModuleCard
-              title="Ecualizador"
-              enabled={project.masterEq.enabled}
-              bypassed={project.fxBypass}
-              defaultOpen={project.masterEq.enabled}
-              onToggleEnabled={() =>
-                onUpdateProject({
-                  masterEq: {
-                    ...project.masterEq,
-                    enabled: !project.masterEq.enabled,
-                  },
-                })
-              }
-            >
-              {renderEqBody(
-                project.masterEq,
-                (masterEq) => onUpdateProject({ masterEq }),
-                "#38bdf8"
-              )}
-            </FxModuleCard>
+          {/* 2. Noise Reduction */}
+          <FxModuleCard
+            title="Reducción de ruido"
+            enabled={denoise.enabled}
+            bypassed={cardsDimmed}
+            loading={processingDenoise}
+            onToggleEnabled={() => updateDenoise({ enabled: !denoise.enabled })}
+          >
+            <NoiseSpectrumCanvas
+              denoise={denoise}
+              capturing={isCapturingThis}
+              captureProgress={captureProgress}
+              processing={processingDenoise}
+            />
 
-            {/* 4. Master Compressor */}
-            <FxModuleCard
-              title="Compresor"
-              enabled={project.masterCompressor.enabled}
-              bypassed={project.fxBypass}
-              defaultOpen={project.masterCompressor.enabled}
-              onToggleEnabled={() =>
-                onUpdateProject({
-                  masterCompressor: {
-                    ...project.masterCompressor,
-                    enabled: !project.masterCompressor.enabled,
-                  },
-                })
-              }
-            >
-              {renderCompressorBody(
-                project.masterCompressor,
-                telemetry.masterGrDb,
-                (masterCompressor) => onUpdateProject({ masterCompressor })
-              )}
-            </FxModuleCard>
-          </div>
-        ) : (
-          selectedTrack && (
-            <>
-              {/* Track Context Banner with clear 3-state status + controls */}
-              <div
-                className={`fx-track-banner ${pulsing ? "banner-pulse" : ""}`}
-                style={{ borderLeftColor: selectedTrackColor }}
+            <label className="fx-slider-row">
+              <span>Intensidad</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={0.1}
+                max={1.0}
+                step={0.05}
+                value={denoise.strength}
+                onChange={(e) =>
+                  onDenoiseStrengthChange(parseFloat(e.target.value), targetId)
+                }
+              />
+              <span className="fx-val">{Math.round(denoise.strength * 100)}%</span>
+            </label>
+
+            <div className="popover-row">
+              <span>Filtro graves 150 Hz</span>
+              <button
+                className={`switch-pill ${denoise.highPassEnabled ? "on" : ""}`}
+                onClick={() =>
+                  updateDenoise({ highPassEnabled: !denoise.highPassEnabled })
+                }
               >
-                <div className="fx-track-banner-top">
-                  <div className="fx-track-banner-title">
-                    <strong>{selectedTrack.name}</strong>
-                    <span className={`fx-state-tag state-${trackState}`}>
-                      {trackState === "off"
-                        ? "Sin FX"
-                        : trackState === "custom"
-                        ? "Propios"
-                        : "Global"}
+                {denoise.highPassEnabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            <div className="noise-actions-row">
+              {isCapturingThis ? (
+                <>
+                  <div className="noise-capturing-pill">
+                    <Loader2 size={13} className="spin" />
+                    <span>
+                      Escuchando silencio... {(captureProgress * 2).toFixed(1)} s
                     </span>
                   </div>
-
-                  <div className="fx-track-banner-actions">
-                    <button
-                      className={`fx-track-power-pill ${
-                        !selectedTrack.fx.bypass ? "on" : "off"
-                      }`}
-                      onClick={() =>
-                        onUpdateTrackFx(selectedTrack.id, {
-                          bypass: !selectedTrack.fx.bypass,
-                        })
-                      }
-                      title={
-                        selectedTrack.fx.bypass
-                          ? "Reactivar efectos en esta pista"
-                          : "Desactivar todos los efectos en esta pista (suena original)"
-                      }
-                    >
-                      <Power size={11} />
-                      <span>{selectedTrack.fx.bypass ? "Sin FX" : "Activos"}</span>
-                    </button>
-
-                    {trackCustom && (
-                      <button
-                        className="fx-reset-track-btn"
-                        onClick={() =>
-                          onUpdateTrackFx(selectedTrack.id, { resetAll: true })
-                        }
-                        title="Quitar ajustes propios y volver a usar la mezcla global"
-                      >
-                        <RotateCcw size={11} />
-                        <span>Usar global</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="fx-track-banner-sub">
-                  {selectedTrack.fx.bypass
-                    ? "Esta pista suena original (sin reverb ni reducción de ruido)."
-                    : trackCustom
-                    ? "Tiene ajustes propios. Los módulos que no toques siguen usando la mezcla global."
-                    : "Usa la mezcla global. Al ajustar cualquier módulo pasará a tener efectos propios."}
-                </div>
-              </div>
-
-              <div className="fx-cards-grid">
-                {/* 1. Per-track Reverb Send */}
-                <FxModuleCard
-                  title="Envío a sala"
-                  enabled={
-                    project.reverb.enabled && selectedTrack.fx.reverbSend > 0.01
-                  }
-                  bypassed={project.fxBypass || selectedTrack.fx.bypass}
-                  badge={
-                    Math.abs(selectedTrack.fx.reverbSend - 1.0) > 0.04
-                      ? `${Math.round(selectedTrack.fx.reverbSend * 100)}%`
-                      : "Global"
-                  }
-                >
-                  {!project.reverb.enabled && (
-                    <div className="fx-inline-notice">
-                      <span>La reverb de sala está desactivada.</span>
-                      <button
-                        className="link-reset-btn"
-                        onClick={() =>
-                          onUpdateProject({
-                            reverb: { ...project.reverb, enabled: true },
-                          })
-                        }
-                      >
-                        Activar
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="preset-row">
-                    {[
-                      { label: "Seco", val: 0 },
-                      { label: "Normal", val: 1.0 },
-                      { label: "Fondo", val: 1.4 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        className={`preset-chip ${
-                          Math.abs(selectedTrack.fx.reverbSend - opt.val) < 0.05
-                            ? "active"
-                            : ""
-                        }`}
-                        onClick={() =>
-                          editTrackFx(selectedTrack.id, {
-                            reverbSend: opt.val,
-                          })
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <label className="fx-slider-row">
-                    <span>Nivel</span>
-                    <input
-                      type="range"
-                      className="studio-fader"
-                      min={0}
-                      max={1.5}
-                      step={0.05}
-                      value={selectedTrack.fx.reverbSend}
-                      onDoubleClick={() =>
-                        editTrackFx(selectedTrack.id, { reverbSend: 1.0 })
-                      }
-                      onChange={(e) =>
-                        editTrackFx(selectedTrack.id, {
-                          reverbSend: parseFloat(e.target.value),
-                        })
-                      }
-                    />
-                    <span className="fx-val">
-                      {Math.round(selectedTrack.fx.reverbSend * 100)}%
+                  <button
+                    className="btn-cancel-capture"
+                    onClick={onCancelNoiseCapture}
+                    title="Cancelar captura de ruido"
+                  >
+                    <X size={13} />
+                    <span>Cancelar</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="btn-calibrate-full"
+                    disabled={cardsDimmed || !denoise.enabled || isRecordingSession || capturingTarget !== null}
+                    onClick={() => void triggerCapture()}
+                  >
+                    <Mic size={13} />
+                    <span>
+                      {hasNoiseProfile
+                        ? "Recapturar perfil (2 s)"
+                        : "Capturar perfil (2 s)"}
                     </span>
-                  </label>
-                </FxModuleCard>
-
-                {/* 2. Per-track 3-Band EQ */}
-                <FxModuleCard
-                  title="Ecualizador"
-                  enabled={selectedTrack.fx.eq.enabled}
-                  bypassed={project.fxBypass || selectedTrack.fx.bypass}
-                  onToggleEnabled={() =>
-                    editTrackFx(selectedTrack.id, {
-                      eq: {
-                        ...selectedTrack.fx.eq,
-                        enabled: !selectedTrack.fx.eq.enabled,
-                      },
-                    })
-                  }
-                >
-                  {renderEqBody(
-                    selectedTrack.fx.eq,
-                    (eq) => editTrackFx(selectedTrack.id, { eq }),
-                    selectedTrackColor
-                  )}
-                </FxModuleCard>
-
-                {/* 3. Per-track Compressor */}
-                <FxModuleCard
-                  title="Compresor"
-                  enabled={selectedTrack.fx.compressor.enabled}
-                  bypassed={project.fxBypass || selectedTrack.fx.bypass}
-                  defaultOpen={selectedTrack.fx.compressor.enabled}
-                  onToggleEnabled={() =>
-                    editTrackFx(selectedTrack.id, {
-                      compressor: {
-                        ...selectedTrack.fx.compressor,
-                        enabled: !selectedTrack.fx.compressor.enabled,
-                      },
-                    })
-                  }
-                >
-                  {renderCompressorBody(
-                    selectedTrack.fx.compressor,
-                    telemetry.trackGrDb,
-                    (compressor) => editTrackFx(selectedTrack.id, { compressor })
-                  )}
-                </FxModuleCard>
-
-                {/* 4. Per-track Noise Reduction (Inherit Global vs Custom) */}
-                <FxModuleCard
-                  title="Reducción de ruido"
-                  enabled={
-                    (selectedTrack.fx.denoiseOverride ?? project.denoise).enabled
-                  }
-                  bypassed={project.fxBypass || selectedTrack.fx.bypass}
-                  loading={processingDenoise}
-                  badge={selectedTrack.fx.denoiseOverride ? "Propia" : "Global"}
-                  defaultOpen={Boolean(selectedTrack.fx.denoiseOverride)}
-                  onToggleEnabled={() => {
-                    const cur =
-                      selectedTrack.fx.denoiseOverride ?? project.denoise;
-                    editTrackFx(selectedTrack.id, {
-                      denoiseOverride: { enabled: !cur.enabled },
-                    });
-                  }}
-                >
-                  <div className="inherit-toggle-row">
+                  </button>
+                  {hasNoiseProfile && (
                     <button
-                      className={`inherit-btn ${
-                        !selectedTrack.fx.denoiseOverride ? "active" : ""
-                      }`}
-                      onClick={() =>
-                        editTrackFx(selectedTrack.id, { denoiseOverride: null })
-                      }
+                      className="btn-clear-profile"
+                      disabled={cardsDimmed || !denoise.enabled || capturingTarget !== null}
+                      onClick={() => void onClearNoiseProfile(targetId)}
+                      title="Volver al perfil automático"
                     >
-                      Usar global
+                      Auto
                     </button>
-                    <button
-                      className={`inherit-btn ${
-                        selectedTrack.fx.denoiseOverride ? "active" : ""
-                      }`}
-                      onClick={() =>
-                        editTrackFx(selectedTrack.id, {
-                          denoiseOverride: {
-                            enabled: project.denoise.enabled,
-                            strength: project.denoise.strength,
-                            highPassEnabled: project.denoise.highPassEnabled,
-                          },
-                        })
-                      }
-                    >
-                      Personalizar
-                    </button>
-                  </div>
-
-                  {selectedTrack.fx.denoiseOverride ? (
-                    renderDenoiseBody(
-                      selectedTrack.fx.denoiseOverride,
-                      selectedTrack.id,
-                      (patch) =>
-                        editTrackFx(selectedTrack.id, {
-                          denoiseOverride: patch,
-                        })
-                    )
-                  ) : (
-                    <div className="fx-inherited-summary">
-                      {project.denoise.enabled
-                        ? `Usando ajuste global (${Math.round(
-                            project.denoise.strength * 100
-                          )}%${
-                            project.denoise.profileMeta
-                              ? ` · suelo ${project.denoise.profileMeta.noiseFloorDb.toFixed(
-                                  1
-                                )} dBFS`
-                              : ""
-                          }).`
-                        : "Usando ajuste global (desactivado)."}
-                    </div>
                   )}
-                </FxModuleCard>
+                </>
+              )}
+            </div>
+          </FxModuleCard>
+
+          {/* 3. 3-Band EQ */}
+          <FxModuleCard
+            title="Ecualizador"
+            enabled={eq.enabled}
+            bypassed={cardsDimmed}
+            defaultOpen={eq.enabled}
+            onToggleEnabled={() => updateEq({ ...eq, enabled: !eq.enabled })}
+          >
+            <EqCurveSvg eq={eq} accentColor={eqAccent} />
+
+            <div className="preset-row five-col">
+              {EQ_PRESETS.map((p) => {
+                const isMatch =
+                  eq.enabled &&
+                  Math.abs(eq.lowDb - p.lowDb) < 0.2 &&
+                  Math.abs(eq.midDb - p.midDb) < 0.2 &&
+                  Math.abs(eq.highDb - p.highDb) < 0.2;
+                return (
+                  <button
+                    key={p.id}
+                    className={`preset-chip ${isMatch ? "active" : ""}`}
+                    onClick={() =>
+                      updateEq({
+                        enabled: p.id !== "flat" ? true : eq.enabled,
+                        lowDb: p.lowDb,
+                        midDb: p.midDb,
+                        highDb: p.highDb,
+                      })
+                    }
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <label className="fx-slider-row">
+              <span>Cuerpo</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={-6}
+                max={6}
+                step={0.5}
+                value={eq.lowDb}
+                onDoubleClick={() => updateEq({ ...eq, lowDb: 0 })}
+                onChange={(e) =>
+                  updateEq({ ...eq, enabled: true, lowDb: parseFloat(e.target.value) })
+                }
+              />
+              <span className="fx-val">{formatSignedDb(eq.lowDb)}</span>
+            </label>
+
+            <label className="fx-slider-row">
+              <span>Presencia</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={-6}
+                max={6}
+                step={0.5}
+                value={eq.midDb}
+                onDoubleClick={() => updateEq({ ...eq, midDb: 0 })}
+                onChange={(e) =>
+                  updateEq({ ...eq, enabled: true, midDb: parseFloat(e.target.value) })
+                }
+              />
+              <span className="fx-val">{formatSignedDb(eq.midDb)}</span>
+            </label>
+
+            <label className="fx-slider-row">
+              <span>Brillo</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={-6}
+                max={6}
+                step={0.5}
+                value={eq.highDb}
+                onDoubleClick={() => updateEq({ ...eq, highDb: 0 })}
+                onChange={(e) =>
+                  updateEq({ ...eq, enabled: true, highDb: parseFloat(e.target.value) })
+                }
+              />
+              <span className="fx-val">{formatSignedDb(eq.highDb)}</span>
+            </label>
+          </FxModuleCard>
+
+          {/* 4. Compressor */}
+          <FxModuleCard
+            title="Compresor"
+            enabled={comp.enabled}
+            bypassed={cardsDimmed}
+            defaultOpen={comp.enabled}
+            onToggleEnabled={() => updateComp({ ...comp, enabled: !comp.enabled })}
+          >
+            <div className="gr-meter-row" title="Reducción de volumen en tiempo real">
+              <span className="gr-label">RED</span>
+              <div className="gr-track">
+                <div className="gr-fill" style={{ width: `${grPct}%` }} />
               </div>
-            </>
-          )
-        )}
+              <span className="gr-val">
+                {grDb > 0.1 ? `−${grDb.toFixed(1)} dB` : "0.0 dB"}
+              </span>
+            </div>
+
+            <div className="preset-row">
+              {COMP_PRESETS.map((p) => {
+                const isMatch =
+                  comp.enabled && Math.abs(comp.amount - p.amount) < 0.05;
+                return (
+                  <button
+                    key={p.id}
+                    className={`preset-chip ${isMatch ? "active" : ""}`}
+                    onClick={() =>
+                      updateComp({
+                        enabled: true,
+                        amount: p.amount,
+                        makeupDb: p.makeupDb,
+                      })
+                    }
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <label className="fx-slider-row">
+              <span>Cantidad</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={0.05}
+                max={1.0}
+                step={0.05}
+                value={comp.amount}
+                onChange={(e) =>
+                  updateComp({
+                    ...comp,
+                    enabled: true,
+                    amount: parseFloat(e.target.value),
+                  })
+                }
+              />
+              <span className="fx-val">{Math.round(comp.amount * 100)}%</span>
+            </label>
+
+            <label className="fx-slider-row">
+              <span>Salida</span>
+              <input
+                type="range"
+                className="studio-fader"
+                min={-3}
+                max={6}
+                step={0.5}
+                value={comp.makeupDb}
+                onDoubleClick={() => updateComp({ ...comp, makeupDb: 0 })}
+                onChange={(e) =>
+                  updateComp({
+                    ...comp,
+                    enabled: true,
+                    makeupDb: parseFloat(e.target.value),
+                  })
+                }
+              />
+              <span className="fx-val">{formatSignedDb(comp.makeupDb)}</span>
+            </label>
+          </FxModuleCard>
+        </div>
       </div>
 
       {/* Live Master Stereo Output Meter */}

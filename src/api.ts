@@ -40,10 +40,10 @@ export interface ProjectSettingsPatch {
 
 export interface TrackFxPatch {
   bypass?: boolean;
-  reverbSend?: number;
+  reverb?: ReverbSettings;
   eq?: EqSettings;
   compressor?: CompressorSettings;
-  denoiseOverride?: DenoisePatch | null;
+  denoise?: DenoisePatch;
   resetAll?: boolean;
 }
 

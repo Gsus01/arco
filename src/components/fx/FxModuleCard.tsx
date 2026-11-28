@@ -23,6 +23,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
+  const bodyLocked = bypassed || !enabled;
 
   return (
     <section
@@ -35,20 +36,27 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
           {onToggleEnabled ? (
             <button
               type="button"
-              className={`fx-power-btn ${enabled ? "on" : ""}`}
+              className={`fx-power-btn ${enabled && !bypassed ? "on" : ""}`}
+              disabled={bypassed}
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleEnabled();
+                if (!bypassed) onToggleEnabled();
               }}
-              title={enabled ? "Desactivar efecto" : "Activar efecto"}
+              title={
+                bypassed
+                  ? "Activa los FX primero"
+                  : enabled
+                  ? "Desactivar módulo"
+                  : "Activar módulo"
+              }
             >
               <Power size={11} />
             </button>
           ) : (
-            <span className={`fx-led-dot ${enabled ? "on" : ""}`} />
+            <span className={`fx-led-dot ${enabled && !bypassed ? "on" : ""}`} />
           )}
           <span className="fx-card-title">{title}</span>
-          {loading ? (
+          {loading && !bypassed ? (
             <span className="fx-card-badge loading">
               <Loader2 size={10} className="spin" />
               <span>Procesando...</span>
@@ -62,7 +70,11 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
         </span>
       </div>
 
-      {open && <div className="fx-card-body">{children}</div>}
+      {open && (
+        <fieldset className={`fx-card-body ${bodyLocked ? "locked" : ""}`} disabled={bodyLocked}>
+          {children}
+        </fieldset>
+      )}
     </section>
   );
 };
