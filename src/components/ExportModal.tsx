@@ -1,0 +1,194 @@
+import React, { useEffect, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { CheckCircle2, Download, FolderOpen, X } from "lucide-react";
+import { api } from "../api";
+import type { ExportProgressEvent, ExportSummary, Project } from "../types";
+
+interface ExportModalProps {
+  project: Project;
+  onClose: () => void;
+}
+
+export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) => {
+  const [normalize, setNormalize] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [progress, setProgress] = useState<ExportProgressEvent>({
+    progress: 0,
+    stage: "",
+  });
+  const [summary, setSummary] = useState<ExportSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    api.onExportProgress((ev) => setProgress(ev)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const anySolo = project.tracks.some((t) => t.solo);
+  const activeCount = project.tracks.filter((t) => {
+    const audible = anySolo ? t.solo : !t.muted;
+    return audible && Boolean(t.activeTakeId);
+  }).length;
+
+  const handleExport = async () => {
+    const defaultName = `${project.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gi, "_")}_mix.wav`;
+    const dest = await save({
+      title: "Exportar mezcla estéreo",
+      defaultPath: defaultName,
+      filters: [{ name: "WAV", extensions: ["wav"] }],
+    });
+    if (typeof dest !== "string") return;
+
+    setExporting(true);
+    setError(null);
+    setSummary(null);
+    setProgress({ progress: 0.02, stage: "Iniciando exportación..." });
+    try {
+      const res = await api.exportProjectWav(dest, normalize);
+      setSummary(res);
+      setProgress({ progress: 1, stage: "Exportación completada" });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const pct = Math.round(Math.max(0, Math.min(1, progress.progress)) * 100);
+
+  return (
+    <div
+      className="modal-backdrop"
+      onClick={() => {
+        if (!exporting) onClose();
+      }}
+    >
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <Download size={16} />
+            <span>Exportar mezcla</span>
+          </div>
+          <button
+            className="icon-btn"
+            onClick={onClose}
+            disabled={exporting}
+            title="Cerrar"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="export-meta-grid">
+            <div className="export-meta-item">
+              <span className="export-meta-label">Formato</span>
+              <span className="export-meta-val">WAV estéreo · 24-bit · 48 kHz</span>
+            </div>
+            <div className="export-meta-item">
+              <span className="export-meta-label">Voces incluidas</span>
+              <span className="export-meta-val">
+                {activeCount} {activeCount === 1 ? "voz activa" : "voces activas"}
+              </span>
+            </div>
+            <div className="export-meta-item">
+              <span className="export-meta-label">Efectos</span>
+              <span className="export-meta-val">
+                {[
+                  project.reverb.enabled ? "Reverb" : null,
+                  project.denoise.enabled ? "Reducción de ruido" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" + ") || "Ninguno"}
+              </span>
+            </div>
+          </div>
+
+          <div className="popover-row">
+            <span>Normalizar volumen final (−1 dBFS)</span>
+            <button
+              className={`switch-pill ${normalize ? "on" : ""}`}
+              disabled={exporting}
+              onClick={() => setNormalize((v) => !v)}
+            >
+              {normalize ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          {(exporting || summary) && (
+            <div className="export-progress-box">
+              <div className="export-progress-head">
+                <span>{progress.stage}</span>
+                <span className="export-pct">{pct}%</span>
+              </div>
+              <div className="export-progress-track">
+                <div
+                  className={`export-progress-fill ${summary ? "done" : ""}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {error && <div className="alert-error">{error}</div>}
+
+          {summary && (
+            <div className="alert-success export-done-card">
+              <CheckCircle2 size={17} style={{ flexShrink: 0 }} />
+              <div className="export-done-info">
+                <div className="export-done-title">
+                  Guardado ({summary.durationSecs.toFixed(1)} s · pico{" "}
+                  {summary.peakDb.toFixed(1)} dBFS)
+                </div>
+                <div className="export-done-path" title={summary.outputPath}>
+                  {summary.outputPath}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          {summary ? (
+            <>
+              <button
+                className="btn-secondary"
+                onClick={() => api.revealInExplorer(summary.outputPath)}
+              >
+                <FolderOpen size={14} />
+                <span>Mostrar archivo</span>
+              </button>
+              <button className="btn-primary" onClick={onClose}>
+                Cerrar
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="btn-secondary"
+                onClick={onClose}
+                disabled={exporting}
+              >
+                Cancelar
+              </button>
+              <button
+                className="btn-accent"
+                onClick={handleExport}
+                disabled={exporting || activeCount === 0}
+              >
+                {exporting ? "Exportando..." : "Exportar WAV..."}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
