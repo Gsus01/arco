@@ -24,7 +24,8 @@
   --solo: #eab308;
   --metro: #a78bfa;
   --pan: #38bdf8;
-  --header-width: 276px;
+  --header-width: 284px;
+  --ui-scale: 1;
 }
 
 * {
@@ -81,10 +82,36 @@ button:disabled {
 }
 
 .app-shell {
-  height: 100%;
+  width: calc(100vw / var(--ui-scale));
+  height: calc(100vh / var(--ui-scale));
+  zoom: var(--ui-scale);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* Subtle dark scrollbars across arrangement & FX rack */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: #141417;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #303138;
+  border-radius: 999px;
+  border: 2px solid #141417;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #43454f;
+}
+
+::-webkit-scrollbar-corner {
+  background: #141417;
 }
 
 /* =========================================================
@@ -913,14 +940,18 @@ button:disabled {
 
 /* Docked Add Track Row (below tracks) */
 .add-track-row {
-  display: grid;
-  grid-template-columns: var(--header-width) 1fr;
+  display: flex;
   height: 38px;
   flex-shrink: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .add-track-dock-btn {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  width: var(--header-width);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -941,6 +972,7 @@ button:disabled {
 }
 
 .add-track-spacer {
+  flex: 1 0 auto;
   background: var(--bg-canvas);
 }
 
@@ -1032,11 +1064,41 @@ button:disabled {
 }
 
 /* =========================================================
-   Shared Timeline Ruler Row
+   Scrollable Arrangement Container + Sticky Timeline Ruler
    ========================================================= */
+.header-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  z-index: 28;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.14s;
+}
+
+.header-col-resizer:hover {
+  background: rgba(56, 189, 248, 0.45);
+}
+
+.arrangement-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-canvas);
+}
+
+.arrangement-content {
+  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
 .timeline-header-row {
-  display: grid;
-  grid-template-columns: var(--header-width) 1fr;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
   height: 28px;
   flex-shrink: 0;
   background: #1d1d20;
@@ -1044,6 +1106,11 @@ button:disabled {
 }
 
 .tracks-sidebar-head {
+  position: sticky;
+  left: 0;
+  z-index: 25;
+  width: var(--header-width);
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1060,25 +1127,25 @@ button:disabled {
   color: var(--text-dim);
 }
 
-.add-voice-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-control);
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 500;
+.zoom-reset-chip {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.add-voice-inline:hover:not(:disabled) {
-  background: var(--bg-control-hover);
+.zoom-reset-chip:hover {
+  background: rgba(56, 189, 248, 0.25);
 }
 
 .timeline-ruler-wrap {
   position: relative;
+  flex: 1 0 auto;
   height: 100%;
   overflow: hidden;
 }
@@ -1094,27 +1161,34 @@ button:disabled {
    Edge-to-Edge Docked Track Lanes
    ========================================================= */
 .arrangement-area {
-  flex: 1;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
 }
 
 .track-row {
-  display: grid;
-  grid-template-columns: var(--header-width) 1fr;
+  display: flex;
   height: 98px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--border-seam);
 }
 
 .track-header-panel {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  width: var(--header-width);
+  flex-shrink: 0;
   display: flex;
   background: var(--bg-header);
   border-right: 1px solid var(--border-seam);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
   transition: background 0.1s;
+}
+
+.track-row.compact .track-header-inner {
+  padding: 4px 9px 4px 8px;
+  gap: 2px;
 }
 
 .track-row.selected .track-header-panel {
@@ -1365,6 +1439,7 @@ button:disabled {
 /* Right Timeline Lane */
 .track-lane {
   position: relative;
+  flex: 1 0 auto;
   height: 100%;
   overflow: hidden;
 }
@@ -1377,10 +1452,10 @@ button:disabled {
 }
 
 /* =========================================================
-   Bottom Status Bar
+   Bottom Status Bar + Studio View Strip
    ========================================================= */
 .statusbar {
-  height: 26px;
+  height: 28px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -1405,11 +1480,74 @@ button:disabled {
   font-weight: 500;
 }
 
-.status-shortcuts {
+.status-view-strip {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.view-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.view-tag {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin-right: 3px;
+}
+
+.view-mini-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.view-mini-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.view-readout-btn {
+  height: 20px;
+  min-width: 36px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.view-readout-btn.icon-readout {
+  min-width: 22px;
+}
+
+.view-readout-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.view-sep {
+  width: 1px;
+  height: 13px;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .shortcuts-link {
@@ -1639,13 +1777,55 @@ kbd {
 }
 
 /* =========================================================
-   Docked Modular FX Inspector & Track FX Pill
+   Modular FX Window (Floating & Docked) + 3-State Track FX
    ========================================================= */
+@keyframes arco-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: arco-spin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes fx-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@keyframes fx-focus-glow {
+  0% {
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.72), 0 18px 48px rgba(0, 0, 0, 0.65);
+  }
+  100% {
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+  }
+}
+
+@keyframes banner-highlight {
+  0% {
+    background: rgba(56, 189, 248, 0.22);
+  }
+  100% {
+    background: #25262c;
+  }
+}
+
 .workspace-body {
   flex: 1;
   min-height: 0;
   display: flex;
   overflow: hidden;
+  position: relative;
 }
 
 .fx-trigger-btn.fx-bypassed {
@@ -1654,83 +1834,247 @@ kbd {
   color: #fde047;
 }
 
-.track-fx-pill {
+/* 3-State Split Per-Track FX Pill (Sin FX / Global / Propios) */
+.track-fx-split {
+  display: inline-flex;
+  align-items: center;
   height: 20px;
-  padding: 0 6px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: #18181b;
-  color: var(--text-dim);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  overflow: hidden;
   flex-shrink: 0;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  transition: background 0.14s, border-color 0.14s, opacity 0.14s;
 }
 
-.track-fx-pill:hover {
-  background: var(--bg-control);
-  color: var(--text);
+.track-fx-power,
+.track-fx-label {
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
 }
 
-.track-fx-pill.custom {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.5);
+.track-fx-power {
+  width: 19px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  opacity: 0.85;
+}
+
+.track-fx-power:hover {
+  background: rgba(255, 255, 255, 0.1);
+  opacity: 1;
+}
+
+.track-fx-label {
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.track-fx-label:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* State 1: Track FX explicitly OFF (Sin FX) */
+.track-fx-split.fx-off {
+  background: #17171a;
+  border-color: rgba(255, 255, 255, 0.07);
+  color: var(--text-dim);
+}
+
+.track-fx-split.fx-off .track-fx-label {
+  text-decoration: line-through;
+  text-decoration-color: rgba(161, 161, 170, 0.45);
+}
+
+/* State 2a: Global FX (idle - no global FX active yet) */
+.track-fx-split.fx-global-idle {
+  background: #1b1c20;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary);
+}
+
+/* State 2b: Global FX active */
+.track-fx-split.fx-global-on {
+  background: rgba(167, 139, 250, 0.15);
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #ddd6fe;
+}
+
+/* State 3: Custom per-track FX (Propios) */
+.track-fx-split.fx-custom {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.56);
   color: #bae6fd;
 }
 
+/* Global "Audio original" override active */
+.track-fx-split.fx-global-muted {
+  background: rgba(234, 179, 8, 0.08);
+  border-color: rgba(234, 179, 8, 0.3);
+  color: rgba(253, 224, 71, 0.65);
+}
+
+/* FX Panel: Docked OR Floating Studio Window */
 .fx-inspector {
-  width: 326px;
-  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: #1f2023;
+  background: #1f2024;
+  overflow: hidden;
+  position: relative;
+}
+
+.fx-inspector.docked {
+  flex-shrink: 0;
   border-left: 1px solid var(--border-seam);
   box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.04);
-  overflow: hidden;
+}
+
+.fx-inspector.floating {
+  position: fixed;
+  z-index: 55;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+
+.fx-inspector.floating.fx-pulse {
+  animation: fx-focus-glow 0.7s ease-out;
+}
+
+.fx-inspector.docked.fx-pulse {
+  box-shadow: inset 2px 0 0 rgba(56, 189, 248, 0.85);
+}
+
+.fx-dock-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 5px;
+  z-index: 15;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.14s;
+}
+
+.fx-dock-resizer:hover {
+  background: rgba(56, 189, 248, 0.5);
+}
+
+.fx-float-edge-x {
+  position: absolute;
+  top: 36px;
+  bottom: 14px;
+  right: 0;
+  width: 5px;
+  cursor: ew-resize;
+  z-index: 15;
+}
+
+.fx-float-edge-y {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 5px;
+  cursor: ns-resize;
+  z-index: 15;
+}
+
+.fx-float-corner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  z-index: 16;
+  background: linear-gradient(
+    135deg,
+    transparent 45%,
+    rgba(255, 255, 255, 0.22) 45%,
+    rgba(255, 255, 255, 0.22) 56%,
+    transparent 56%,
+    transparent 72%,
+    rgba(255, 255, 255, 0.28) 72%,
+    rgba(255, 255, 255, 0.28) 84%,
+    transparent 84%
+  );
 }
 
 .fx-inspector-header {
   height: 36px;
-  padding: 0 10px 0 13px;
+  padding: 0 8px 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border-seam);
-  background: #232428;
+  background: #25262b;
   flex-shrink: 0;
 }
 
+.fx-inspector-header.draggable {
+  cursor: grab;
+}
+
+.fx-inspector-header.draggable:active {
+  cursor: grabbing;
+}
+
+.fx-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fx-drag-grip {
+  color: var(--text-dim);
+}
+
 .fx-inspector-title {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 650;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   color: var(--text);
+}
+
+.fx-header-busy {
+  display: inline-flex;
+  align-items: center;
+  color: var(--pan);
 }
 
 .fx-header-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
-.bypass-btn {
+.original-toggle-btn {
   height: 22px;
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-recessed);
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 600;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
-.bypass-btn:hover {
+.original-toggle-btn:hover {
   background: var(--bg-control);
   color: var(--text);
 }
 
-.bypass-btn.active {
+.original-toggle-btn.active {
   background: rgba(234, 179, 8, 0.22);
   border-color: rgba(234, 179, 8, 0.6);
   color: #fde047;
@@ -1787,13 +2131,31 @@ kbd {
 }
 
 .fx-bypass-banner {
-  padding: 6px 12px;
+  padding: 6px 11px;
   font-size: 11px;
   color: #fde047;
   background: rgba(234, 179, 8, 0.12);
   border-bottom: 1px solid rgba(234, 179, 8, 0.25);
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.banner-restore-btn {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(234, 179, 8, 0.55);
+  background: rgba(234, 179, 8, 0.2);
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.banner-restore-btn:hover {
+  background: rgba(234, 179, 8, 0.32);
 }
 
 .fx-rack-scroll {
@@ -1804,35 +2166,126 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  container-type: inline-size;
 }
 
-.fx-track-strip {
+.fx-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  align-items: start;
+}
+
+@container (min-width: 540px) {
+  .fx-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Per-Track Context Banner inside FX Inspector */
+.fx-track-banner {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #25262c;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--pan);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fx-track-banner.banner-pulse {
+  animation: banner-highlight 0.72s ease-out;
+}
+
+.fx-track-banner-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 2px 4px;
+  flex-wrap: wrap;
 }
 
-.fx-track-strip-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.fx-track-strip-hint strong {
+.fx-track-banner-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
   color: var(--text);
+}
+
+.fx-state-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.fx-state-tag.state-off {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-dim);
+}
+
+.fx-state-tag.state-global {
+  background: rgba(167, 139, 250, 0.2);
+  color: #ddd6fe;
+}
+
+.fx-state-tag.state-custom {
+  background: rgba(56, 189, 248, 0.22);
+  color: #bae6fd;
+}
+
+.fx-track-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fx-track-power-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.fx-track-power-pill.on {
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.42);
+  color: #86efac;
+}
+
+.fx-track-power-pill.off {
+  background: rgba(234, 179, 8, 0.14);
+  border-color: rgba(234, 179, 8, 0.42);
+  color: #fde047;
+}
+
+.fx-track-banner-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.35;
 }
 
 .fx-reset-track-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 7px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
 .fx-reset-track-btn:hover {
@@ -1854,7 +2307,7 @@ kbd {
 }
 
 .fx-card.bypassed {
-  opacity: 0.55;
+  opacity: 0.52;
 }
 
 .fx-card-header {
@@ -1924,6 +2377,14 @@ kbd {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.07);
   color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fx-card-badge.loading {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
 }
 
 .fx-card-chevron {
@@ -1941,6 +2402,7 @@ kbd {
 
 /* FX Visualizers (EQ curve, Noise Spectrum, Reverb decay) */
 .fx-viz-box {
+  position: relative;
   background: #121316;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
@@ -1950,6 +2412,17 @@ kbd {
 
 .fx-viz-box.dimmed {
   opacity: 0.72;
+}
+
+.fx-viz-shimmer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 35%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--pan), transparent);
+  animation: fx-shimmer 1.05s linear infinite;
+  z-index: 2;
 }
 
 .fx-viz-svg {
@@ -2013,6 +2486,44 @@ kbd {
   gap: 6px;
 }
 
+.noise-capturing-pill {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #e0f2fe;
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.btn-cancel-capture {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.48);
+  background: rgba(239, 68, 68, 0.15);
+  color: #fecaca;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-cancel-capture:hover {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fff;
+}
+
 .btn-clear-profile {
   height: 30px;
   padding: 0 9px;
@@ -2033,7 +2544,7 @@ kbd {
 /* Live Compressor Gain Reduction Meter */
 .gr-meter-row {
   display: grid;
-  grid-template-columns: 24px 1fr 48px;
+  grid-template-columns: 28px 1fr 48px;
   align-items: center;
   gap: 7px;
   padding: 5px 8px;
@@ -2116,7 +2627,7 @@ kbd {
 
 /* Master Stereo Output Meter at bottom of Inspector */
 .fx-output-footer {
-  padding: 8px 12px;
+  padding: 8px 14px 8px 12px;
   border-top: 1px solid var(--border-seam);
   background: #1b1c1f;
   display: flex;

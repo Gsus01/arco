@@ -8,6 +8,7 @@ import type {
   EqSettings,
   ExportProgressEvent,
   ExportSummary,
+  FxProcessingEvent,
   Project,
   ReverbSettings,
   TelemetrySnapshot,
@@ -38,6 +39,7 @@ export interface ProjectSettingsPatch {
 }
 
 export interface TrackFxPatch {
+  bypass?: boolean;
   reverbSend?: number;
   eq?: EqSettings;
   compressor?: CompressorSettings;
@@ -72,6 +74,7 @@ export const api = {
     invoke<Project>("update_project_settings", { patch }),
   captureNoiseProfile: (trackId?: string | null) =>
     invoke<Project>("capture_noise_profile", { trackId: trackId ?? null }),
+  cancelNoiseCapture: () => invoke<void>("cancel_noise_capture"),
   clearNoiseProfile: (trackId?: string | null) =>
     invoke<Project>("clear_noise_profile", { trackId: trackId ?? null }),
 
@@ -106,4 +109,8 @@ export const api = {
     cb: (ev: ExportProgressEvent) => void
   ): Promise<UnlistenFn> =>
     listen<ExportProgressEvent>("arco:export-progress", (ev) => cb(ev.payload)),
+  onFxProcessing: (
+    cb: (ev: FxProcessingEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<FxProcessingEvent>("arco:fx-processing", (ev) => cb(ev.payload)),
 };

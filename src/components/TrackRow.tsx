@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Circle, MoreHorizontal, Trash2, Volume2 } from "lucide-react";
-import type { Track } from "../types";
-import { trackHasCustomFx } from "./fx/FxInspector";
+import { Circle, MoreHorizontal, Power, Trash2, Volume2 } from "lucide-react";
+import type { Project, Track } from "../types";
+import {
+  describeTrackFx,
+  getTrackFxState,
+  projectHasGlobalFx,
+} from "./fx/FxInspector";
 import { PanKnob } from "./PanKnob";
 import { WaveformCanvas } from "./WaveformCanvas";
 
 interface TrackRowProps {
   track: Track;
+  project: Project;
   index: number;
   accentColor: string;
   selected: boolean;
@@ -15,12 +20,15 @@ interface TrackRowProps {
   anyRecording: boolean;
   playheadSecs: number;
   visibleDuration: number;
+  laneWidthPx: number | null;
+  trackHeightPx: number;
   recordingDurationSecs: number;
   recordingPeaks: number[];
   bpm: number;
   beatsPerBar: number;
   onSelect: () => void;
   onOpenTrackFx: () => void;
+  onToggleTrackFxBypass: () => void;
   onRecordToggle: () => void;
   onUpdate: (patch: {
     name?: string;
@@ -45,6 +53,7 @@ function gainToDbLabel(gain: number): string {
 
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
+  project,
   index,
   accentColor,
   selected,
@@ -53,12 +62,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   anyRecording,
   playheadSecs,
   visibleDuration,
+  laneWidthPx,
+  trackHeightPx,
   recordingDurationSecs,
   recordingPeaks,
   bpm,
   beatsPerBar,
   onSelect,
   onOpenTrackFx,
+  onToggleTrackFxBypass,
   onRecordToggle,
   onUpdate,
   onDeleteTrack,
@@ -86,11 +98,27 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const activeTake =
     track.takes.find((t) => t.id === track.activeTakeId) ?? null;
 
+  const fxState = getTrackFxState(track);
+  const globalFxOn = projectHasGlobalFx(project);
+  const fxTooltip = describeTrackFx(track, project);
+  const fxVisualClass = project.fxBypass
+    ? "fx-global-muted"
+    : fxState === "off"
+    ? "fx-off"
+    : fxState === "custom"
+    ? "fx-custom"
+    : globalFxOn
+    ? "fx-global-on"
+    : "fx-global-idle";
+  const fxLabel =
+    fxState === "off" ? "Sin FX" : fxState === "custom" ? "Propios" : "Global";
+
   return (
     <div
       className={`track-row ${selected ? "selected" : ""} ${
         isRecordingThis ? "recording" : ""
-      }`}
+      } ${trackHeightPx < 84 ? "compact" : ""}`}
+      style={{ height: trackHeightPx }}
       onClick={onSelect}
     >
       <div className="track-header-panel">
@@ -290,25 +318,42 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               </span>
             )}
 
-            <button
-              className={`track-fx-pill ${trackHasCustomFx(track) ? "custom" : ""}`}
-              onClick={() => {
-                onSelect();
-                onOpenTrackFx();
-              }}
-              title={
-                trackHasCustomFx(track)
-                  ? "Esta pista tiene efectos propios (clic para editar)"
-                  : "Editar efectos de esta pista"
-              }
-            >
-              FX
-            </button>
+            {/* 3-State Split Track FX Pill: Power Toggle + State Label */}
+            <div className={`track-fx-split ${fxVisualClass}`} title={fxTooltip}>
+              <button
+                type="button"
+                className="track-fx-power"
+                onClick={() => {
+                  onSelect();
+                  onToggleTrackFxBypass();
+                }}
+                title={
+                  track.fx.bypass
+                    ? "Reactivar efectos en esta pista"
+                    : "Desactivar efectos en esta pista (escuchar original)"
+                }
+              >
+                <Power size={9.5} />
+              </button>
+              <button
+                type="button"
+                className="track-fx-label"
+                onClick={() => {
+                  onSelect();
+                  onOpenTrackFx();
+                }}
+              >
+                {fxLabel}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="track-lane">
+      <div
+        className="track-lane"
+        style={laneWidthPx ? { width: laneWidthPx, minWidth: laneWidthPx } : undefined}
+      >
         <WaveformCanvas
           peaks={activeTake?.peaks ?? []}
           takeLabel={

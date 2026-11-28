@@ -102,7 +102,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
               <span className="export-meta-label">Efectos</span>
               <span className="export-meta-val">
                 {project.fxBypass
-                  ? "En bypass (audio crudo)"
+                  ? "Desactivados (audio original)"
                   : [
                       project.reverb.enabled ? "Reverb" : null,
                       project.denoise.enabled ? "Reducción de ruido" : null,
@@ -110,9 +110,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
                       project.masterCompressor.enabled ? "Compresor" : null,
                       project.tracks.some(
                         (t) =>
-                          t.fx.eq.enabled ||
-                          t.fx.compressor.enabled ||
-                          t.fx.denoiseOverride !== null
+                          !t.fx.bypass &&
+                          (t.fx.eq.enabled ||
+                            t.fx.compressor.enabled ||
+                            t.fx.denoiseOverride !== null)
                       )
                         ? "FX de pista"
                         : null,

@@ -9,7 +9,10 @@ import {
   FolderPlus,
   Headphones,
   Keyboard,
+  Loader2,
   Mic,
+  Minus,
+  MoveVertical,
   Play,
   Plus,
   RefreshCw,
@@ -18,6 +21,8 @@ import {
   Sparkles,
   Square,
   Trash2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { api, type ProjectSettingsPatch, type TrackFxPatch } from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
@@ -25,6 +30,8 @@ import { ExportModal } from "./components/ExportModal";
 import {
   FxInspector,
   trackHasCustomFx,
+  type FxFloatRect,
+  type FxPanelMode,
   type FxScope,
 } from "./components/fx/FxInspector";
 import { ShortcutsModal } from "./components/ShortcutsModal";
@@ -67,6 +74,67 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   recordingPeaks: [],
   totalDurationSecs: 0,
 };
+
+function readNumberPref(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return Math.max(min, Math.min(max, n));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function readModePref(): FxPanelMode {
+  try {
+    const raw = window.localStorage.getItem("arco.fxMode");
+    if (raw === "docked" || raw === "floating") return raw;
+  } catch {
+    // ignore
+  }
+  return "floating";
+}
+
+function defaultFloatRect(scale: number): FxFloatRect {
+  const vw = Math.max(800, window.innerWidth / scale);
+  const vh = Math.max(520, window.innerHeight / scale);
+  const width = 368;
+  const height = Math.max(380, Math.min(620, Math.round(vh - 110)));
+  return {
+    x: Math.max(24, Math.round(vw - width - 20)),
+    y: 66,
+    width,
+    height,
+  };
+}
+
+function readFloatRectPref(scale: number): FxFloatRect {
+  try {
+    const raw = window.localStorage.getItem("arco.fxFloatRect");
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<FxFloatRect>;
+      if (
+        typeof p.x === "number" &&
+        typeof p.y === "number" &&
+        typeof p.width === "number" &&
+        typeof p.height === "number"
+      ) {
+        return {
+          x: p.x,
+          y: p.y,
+          width: Math.max(308, Math.min(760, p.width)),
+          height: Math.max(340, Math.min(860, p.height)),
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return defaultFloatRect(scale);
+}
 
 function formatTime(secs: number): string {
   const neg = secs < 0;
@@ -124,6 +192,28 @@ export default function App() {
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [showFxInspector, setShowFxInspector] = useState(false);
   const [fxScope, setFxScope] = useState<FxScope>("global");
+  const [fxPanelMode, setFxPanelMode] = useState<FxPanelMode>(readModePref);
+  const [fxDockWidth, setFxDockWidth] = useState<number>(() =>
+    readNumberPref("arco.fxDockWidth", 336, 280, 560)
+  );
+  const [uiScale, setUiScale] = useState<number>(() =>
+    readNumberPref("arco.uiScale", 1.0, 0.85, 1.25)
+  );
+  const [fxFloatRect, setFxFloatRect] = useState<FxFloatRect>(() =>
+    readFloatRectPref(readNumberPref("arco.uiScale", 1.0, 0.85, 1.25))
+  );
+  const [fxFocusPulse, setFxFocusPulse] = useState(0);
+
+  // Workspace view & resizing state
+  const [headerWidth, setHeaderWidth] = useState<number>(() =>
+    readNumberPref("arco.headerWidth", 284, 232, 380)
+  );
+  const [trackHeight, setTrackHeight] = useState<number>(() =>
+    readNumberPref("arco.trackHeight", 98, 72, 156)
+  );
+  const [timelineZoom, setTimelineZoom] = useState<number>(1.0);
+  const [stageWidth, setStageWidth] = useState<number>(960);
+
   const [processingDenoise, setProcessingDenoise] = useState(false);
   const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
   const [showCalibration, setShowCalibration] = useState(false);
@@ -133,10 +223,58 @@ export default function App() {
 
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
   const audioAnchorRef = useRef<HTMLDivElement | null>(null);
+  const arrangementScrollRef = useRef<HTMLDivElement | null>(null);
   const denoiseTimerRef = useRef<number | null>(null);
-  const denoiseReqIdRef = useRef<number>(0);
   const tapTimesRef = useRef<number[]>([]);
   const lastLiveRecRef = useRef<SavingTakeState | null>(null);
+
+  // Persist layout preferences
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("arco.fxMode", fxPanelMode);
+      window.localStorage.setItem("arco.fxDockWidth", String(fxDockWidth));
+      window.localStorage.setItem("arco.fxFloatRect", JSON.stringify(fxFloatRect));
+      window.localStorage.setItem("arco.headerWidth", String(headerWidth));
+      window.localStorage.setItem("arco.trackHeight", String(trackHeight));
+      window.localStorage.setItem("arco.uiScale", String(uiScale));
+    } catch {
+      // ignore storage errors
+    }
+  }, [fxPanelMode, fxDockWidth, fxFloatRect, headerWidth, trackHeight, uiScale]);
+
+  // Keep floating FX window clamped inside viewport when resizing window or changing UI scale
+  useEffect(() => {
+    const clampFloat = () => {
+      const vw = Math.max(480, window.innerWidth / uiScale);
+      const vh = Math.max(400, window.innerHeight / uiScale);
+      setFxFloatRect((prev) => {
+        const width = Math.min(prev.width, Math.max(308, Math.round(vw - 24)));
+        const height = Math.min(prev.height, Math.max(340, Math.round(vh - 90)));
+        const x = Math.max(8, Math.min(Math.round(vw - width - 8), prev.x));
+        const y = Math.max(58, Math.min(Math.round(vh - 80), prev.y));
+        if (x === prev.x && y === prev.y && width === prev.width && height === prev.height) {
+          return prev;
+        }
+        return { x, y, width, height };
+      });
+    };
+    clampFloat();
+    window.addEventListener("resize", clampFloat);
+    return () => window.removeEventListener("resize", clampFloat);
+  }, [uiScale]);
+
+  // Observe arrangement scroll container width for exact 1:1 horizontal zoom sizing
+  useEffect(() => {
+    const el = arrangementScrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setStageWidth(el.clientWidth);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project !== null]);
 
   useEffect(() => {
     void api.setSelectedTrack(selectedTrackId);
@@ -158,7 +296,6 @@ export default function App() {
     }
   }, [flashStatus]);
 
-  // Stop metronome audition automatically when closing the metronome popover
   const closePopovers = useCallback(() => {
     setOpenPopover((cur) => {
       if (cur === "metronome") {
@@ -210,7 +347,9 @@ export default function App() {
       }
     })();
 
-    let unlisten: (() => void) | null = null;
+    let unlistenTelemetry: (() => void) | null = null;
+    let unlistenFx: (() => void) | null = null;
+
     api.onTelemetry((snap) => {
       if (snap.mode === "recording" && snap.recordingTrackId) {
         lastLiveRecRef.current = {
@@ -221,10 +360,18 @@ export default function App() {
       }
       setTelemetry(snap);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenTelemetry = fn;
     });
+
+    api.onFxProcessing((ev) => {
+      setProcessingDenoise(ev.busy);
+    }).then((fn) => {
+      unlistenFx = fn;
+    });
+
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenTelemetry) unlistenTelemetry();
+      if (unlistenFx) unlistenFx();
     };
   }, [flashStatus]);
 
@@ -256,25 +403,93 @@ export default function App() {
     savingTake,
   ]);
 
+  const baseLaneWidth = Math.max(260, stageWidth - headerWidth);
+  const laneWidthPx = Math.round(baseLaneWidth * timelineZoom);
+
+  // Mouse-anchored Ctrl+Wheel timeline zoom & Shift+Wheel horizontal scroll
+  useEffect(() => {
+    const el = arrangementScrollRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const cursorX = (e.clientX - rect.left) / uiScale;
+        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+
+        setTimelineZoom((prev) => {
+          const next = Math.max(1, Math.min(12, Math.round(prev * factor * 100) / 100));
+          const oldLane = Math.max(260, el.clientWidth - headerWidth) * prev;
+          const newLane = Math.max(260, el.clientWidth - headerWidth) * next;
+          const laneCursor = Math.max(0, cursorX - headerWidth);
+          const frac = oldLane > 0 ? (el.scrollLeft + laneCursor) / oldLane : 0;
+          window.requestAnimationFrame(() => {
+            el.scrollLeft = Math.max(0, frac * newLane - laneCursor);
+          });
+          return next;
+        });
+      } else if (e.shiftKey && timelineZoom > 1) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [headerWidth, timelineZoom, uiScale, project !== null]);
+
+  // Drag vertical splitter to resize track header column
+  const handleHeaderResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = headerWidth;
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / uiScale;
+      setHeaderWidth(Math.round(Math.max(232, Math.min(380, startW + dx))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "col-resize";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const adjustTimelineZoom = useCallback(
+    (factor: number) => {
+      const el = arrangementScrollRef.current;
+      setTimelineZoom((prev) => {
+        const next = Math.max(1, Math.min(12, Math.round(prev * factor * 100) / 100));
+        if (el) {
+          const base = Math.max(260, el.clientWidth - headerWidth);
+          const centerOffset = base * 0.5;
+          const frac = (el.scrollLeft + centerOffset) / (base * prev);
+          window.requestAnimationFrame(() => {
+            el.scrollLeft = Math.max(0, frac * (base * next) - centerOffset);
+          });
+        }
+        return next;
+      });
+    },
+    [headerWidth]
+  );
+
+  const adjustUiScale = useCallback((delta: number) => {
+    setUiScale((prev) =>
+      Math.max(0.85, Math.min(1.25, Math.round((prev + delta) * 20) / 20))
+    );
+  }, []);
+
   const handleUpdateProject = useCallback(
     async (patch: ProjectSettingsPatch) => {
-      const isDenoise = Boolean(patch.denoise);
-      let reqId = 0;
-      if (isDenoise) {
-        reqId = ++denoiseReqIdRef.current;
-        setProcessingDenoise(true);
-      }
       try {
         const updated = await api.updateProjectSettings(patch);
-        if (!isDenoise || reqId === denoiseReqIdRef.current) {
-          setProject(updated);
-        }
+        setProject(updated);
       } catch (e) {
         flashStatus(`Error guardando ajustes: ${e}`);
-      } finally {
-        if (isDenoise && reqId === denoiseReqIdRef.current) {
-          setProcessingDenoise(false);
-        }
       }
     },
     [flashStatus]
@@ -282,23 +497,11 @@ export default function App() {
 
   const handleUpdateTrackFx = useCallback(
     async (trackId: string, fx: TrackFxPatch) => {
-      const isDenoise = fx.denoiseOverride !== undefined || fx.resetAll === true;
-      let reqId = 0;
-      if (isDenoise) {
-        reqId = ++denoiseReqIdRef.current;
-        setProcessingDenoise(true);
-      }
       try {
         const updated = await api.updateTrack(trackId, { fx });
-        if (!isDenoise || reqId === denoiseReqIdRef.current) {
-          setProject(updated);
-        }
+        setProject(updated);
       } catch (e) {
         flashStatus(`Error actualizando efectos de pista: ${e}`);
-      } finally {
-        if (isDenoise && reqId === denoiseReqIdRef.current) {
-          setProcessingDenoise(false);
-        }
       }
     },
     [flashStatus]
@@ -322,6 +525,7 @@ export default function App() {
                   ...t,
                   fx: {
                     ...t.fx,
+                    bypass: false,
                     denoiseOverride: {
                       ...(t.fx.denoiseOverride ?? prev.denoise),
                       enabled: true,
@@ -340,6 +544,7 @@ export default function App() {
         denoiseTimerRef.current = null;
         if (trackId) {
           void handleUpdateTrackFx(trackId, {
+            bypass: false,
             denoiseOverride: { enabled: true, strength },
           });
         } else {
@@ -347,7 +552,7 @@ export default function App() {
             denoise: { enabled: true, strength },
           });
         }
-      }, 140);
+      }, 150);
     },
     [handleUpdateProject, handleUpdateTrackFx]
   );
@@ -374,7 +579,7 @@ export default function App() {
   const handleCaptureNoiseProfile = useCallback(
     async (trackId?: string | null) => {
       if (isRecordingSession) return;
-      flashStatus("Analizando silencio (2 s)...");
+      flashStatus("Escuchando silencio (2 s)...");
       try {
         const updated = await api.captureNoiseProfile(trackId ?? null);
         setProject(updated);
@@ -388,11 +593,20 @@ export default function App() {
             : "Perfil de ruido guardado."
         );
       } catch (e) {
-        flashStatus(`Error capturando perfil: ${e}`);
+        const msg = String(e);
+        if (msg.toLowerCase().includes("cancelada")) {
+          flashStatus("Captura cancelada.");
+        } else {
+          flashStatus(`Error capturando perfil: ${msg}`);
+        }
       }
     },
     [isRecordingSession, flashStatus]
   );
+
+  const handleCancelNoiseCapture = useCallback(() => {
+    void api.cancelNoiseCapture();
+  }, []);
 
   const handleClearNoiseProfile = useCallback(
     async (trackId?: string | null) => {
@@ -506,6 +720,25 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Global UI scale shortcuts (Ctrl + +, Ctrl + -, Ctrl + 0)
+      if (e.ctrlKey && !e.altKey) {
+        if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          adjustUiScale(0.05);
+          return;
+        }
+        if (e.key === "-" || e.key === "_") {
+          e.preventDefault();
+          adjustUiScale(-0.05);
+          return;
+        }
+        if (e.key === "0") {
+          e.preventDefault();
+          setUiScale(1.0);
+          return;
+        }
+      }
+
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (showCalibration || showExport) return;
@@ -523,6 +756,8 @@ export default function App() {
           setShowShortcuts(false);
         } else if (openPopover) {
           closePopovers();
+        } else if (showFxInspector && fxPanelMode === "floating") {
+          setShowFxInspector(false);
         }
         return;
       }
@@ -534,7 +769,10 @@ export default function App() {
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         void handleStartOrStopRecord();
-      } else if (e.key === "Enter" || e.key === "0" || e.key === "Home") {
+      } else if (
+        (e.key === "Enter" || e.key === "0" || e.key === "Home") &&
+        !e.ctrlKey
+      ) {
         if (!isRecordingSession) {
           e.preventDefault();
           void api.seek(0);
@@ -556,18 +794,18 @@ export default function App() {
         const nextIdx =
           idx < 0 ? 0 : Math.min(project.tracks.length - 1, idx + 1);
         setSelectedTrackId(project.tracks[nextIdx].id);
-      } else if (/^[1-9]$/.test(e.key) && project) {
+      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && project) {
         const idx = Number(e.key) - 1;
         if (idx < project.tracks.length) {
           e.preventDefault();
           setSelectedTrackId(project.tracks[idx].id);
         }
-      } else if ((e.key === "k" || e.key === "K") && project) {
+      } else if ((e.key === "k" || e.key === "K") && !e.ctrlKey && project) {
         e.preventDefault();
         void handleUpdateProject({
           metronomeEnabled: !project.metronomeEnabled,
         });
-      } else if ((e.key === "m" || e.key === "M") && project && selectedTrackId) {
+      } else if ((e.key === "m" || e.key === "M") && !e.ctrlKey && project && selectedTrackId) {
         const tr = project.tracks.find((t) => t.id === selectedTrackId);
         if (tr) {
           e.preventDefault();
@@ -601,11 +839,14 @@ export default function App() {
     showCalibration,
     showExport,
     showShortcuts,
+    showFxInspector,
+    fxPanelMode,
     openPopover,
     isRecordingSession,
     project,
     selectedTrackId,
     closePopovers,
+    adjustUiScale,
     handleTogglePlay,
     handleStartOrStopRecord,
     handleDiscardRecord,
@@ -689,8 +930,13 @@ export default function App() {
     devices.inputs.find((d) => d.isDefault)?.name ??
     "Predeterminada";
 
+  const shellStyle = {
+    "--header-width": `${headerWidth}px`,
+    "--ui-scale": String(uiScale),
+  } as React.CSSProperties;
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" style={shellStyle}>
       {/* Unified Top Control Bar */}
       <header className="control-bar">
         <div className="cb-left">
@@ -1046,7 +1292,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: FX Inspector Toggle + Mic VU & Audio + Shortcuts */}
+        {/* Right: FX Toggle + Mic VU & Audio + Shortcuts */}
         <div className="cb-right">
           {(() => {
             const anyFxOn =
@@ -1054,18 +1300,26 @@ export default function App() {
               project.denoise.enabled ||
               project.masterEq.enabled ||
               project.masterCompressor.enabled ||
-              project.tracks.some(trackHasCustomFx);
+              project.tracks.some((t) => !t.fx.bypass && trackHasCustomFx(t));
             return (
               <button
                 className={`fx-trigger-btn ${
                   project.fxBypass ? "fx-bypassed" : anyFxOn ? "fx-on" : ""
                 } ${showFxInspector ? "open" : ""}`}
                 onClick={() => setShowFxInspector((v) => !v)}
-                title="Panel de Efectos (E)"
+                title={
+                  project.fxBypass
+                    ? "Efectos desactivados (escuchando audio original) · Pulsa para abrir Efectos (E)"
+                    : "Ventana de Efectos (E)"
+                }
               >
-                <Sparkles size={13} />
-                <span>{project.fxBypass ? "FX (Bypass)" : "FX"}</span>
-                {anyFxOn && !project.fxBypass && (
+                {processingDenoise ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                <span>{project.fxBypass ? "Sin efectos" : "Efectos"}</span>
+                {anyFxOn && !project.fxBypass && !processingDenoise && (
                   <span className="fx-active-dot" />
                 )}
               </button>
@@ -1289,112 +1543,152 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace Body: Arrangement + Optional Docked Right-Side FX Inspector */}
+      {/* Main Workspace Body: Zoomable/Scrollable Arrangement + Docked or Floating FX Inspector */}
       <div className="workspace-body">
         <div className="workspace-stage">
-          <div className="timeline-header-row">
-            <div className="tracks-sidebar-head">
-              <span className="sidebar-count">
-                {project.tracks.length}{" "}
-                {project.tracks.length === 1 ? "pista" : "pistas"}
-              </span>
-            </div>
-            <div className="timeline-ruler-wrap">
-              <TimelineRuler
-                visibleDuration={visibleDuration}
-                playheadSecs={telemetry.playheadSecs}
-                bpm={project.bpm}
-                beatsPerBar={project.beatsPerBar}
-                isRecording={isRecordingSession}
-                onSeek={(secs) => api.seek(secs)}
-              />
+          {/* Full-height draggable column splitter between Track Headers and Waveforms */}
+          <div
+            className="header-col-resizer"
+            style={{ left: headerWidth - 2 }}
+            onPointerDown={handleHeaderResizeStart}
+            title="Arrastra para ajustar el ancho de las cabeceras de pista"
+          />
+
+          {/* Single Scroll Container: Sticky Top Ruler + Sticky Left Headers + Synchronized Horizontal Zoom */}
+          <div className="arrangement-scroll" ref={arrangementScrollRef}>
+            <div
+              className="arrangement-content"
+              style={{ width: headerWidth + laneWidthPx }}
+            >
+              <div className="timeline-header-row">
+                <div className="tracks-sidebar-head">
+                  <span className="sidebar-count">
+                    {project.tracks.length}{" "}
+                    {project.tracks.length === 1 ? "pista" : "pistas"}
+                  </span>
+                  {timelineZoom > 1.02 && (
+                    <button
+                      className="zoom-reset-chip"
+                      onClick={() => setTimelineZoom(1)}
+                      title="Ajustar toda la línea de tiempo a la ventana"
+                    >
+                      {Math.round(timelineZoom * 100)}%
+                    </button>
+                  )}
+                </div>
+                <div
+                  className="timeline-ruler-wrap"
+                  style={{ width: laneWidthPx, minWidth: laneWidthPx }}
+                >
+                  <TimelineRuler
+                    visibleDuration={visibleDuration}
+                    playheadSecs={telemetry.playheadSecs}
+                    bpm={project.bpm}
+                    beatsPerBar={project.beatsPerBar}
+                    isRecording={isRecordingSession}
+                    onSeek={(secs) => api.seek(secs)}
+                  />
+                </div>
+              </div>
+
+              <main className="arrangement-area">
+                {project.tracks.map((track, idx) => {
+                  const isRecordingThis =
+                    isRecordingSession && telemetry.recordingTrackId === track.id;
+                  const isSavingThis = savingTake?.trackId === track.id;
+                  return (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      project={project}
+                      index={idx}
+                      accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
+                      selected={selectedTrackId === track.id}
+                      isRecordingThis={isRecordingThis}
+                      isSavingThis={isSavingThis}
+                      anyRecording={isRecordingSession || Boolean(savingTake)}
+                      playheadSecs={telemetry.playheadSecs}
+                      visibleDuration={visibleDuration}
+                      laneWidthPx={laneWidthPx}
+                      trackHeightPx={trackHeight}
+                      recordingDurationSecs={
+                        isSavingThis
+                          ? savingTake.durationSecs
+                          : telemetry.recordingDurationSecs
+                      }
+                      recordingPeaks={
+                        isSavingThis
+                          ? savingTake.peaks
+                          : isRecordingThis
+                          ? telemetry.recordingPeaks
+                          : []
+                      }
+                      bpm={project.bpm}
+                      beatsPerBar={project.beatsPerBar}
+                      onSelect={() => setSelectedTrackId(track.id)}
+                      onOpenTrackFx={() => {
+                        setSelectedTrackId(track.id);
+                        setFxScope("track");
+                        setShowFxInspector(true);
+                        setFxFocusPulse((k) => k + 1);
+                      }}
+                      onToggleTrackFxBypass={() => {
+                        void handleUpdateTrackFx(track.id, {
+                          bypass: !track.fx.bypass,
+                        });
+                      }}
+                      onRecordToggle={() => handleStartOrStopRecord(track.id)}
+                      onUpdate={async (patch) => {
+                        try {
+                          const updated = await api.updateTrack(track.id, patch);
+                          setProject(updated);
+                        } catch (e) {
+                          flashStatus(`Error actualizando pista: ${e}`);
+                        }
+                      }}
+                      onDeleteTrack={async () => {
+                        try {
+                          const updated = await api.deleteTrack(track.id);
+                          setProject(updated);
+                          if (selectedTrackId === track.id) {
+                            setSelectedTrackId(updated.tracks[0]?.id ?? null);
+                          }
+                        } catch (e) {
+                          flashStatus(`Error eliminando pista: ${e}`);
+                        }
+                      }}
+                      onDeleteTake={async (takeId) => {
+                        try {
+                          const updated = await api.deleteTake(track.id, takeId);
+                          setProject(updated);
+                        } catch (e) {
+                          flashStatus(`Error borrando toma: ${e}`);
+                        }
+                      }}
+                      onSeek={(secs) => api.seek(secs)}
+                    />
+                  );
+                })}
+
+                {/* Natural docked Add Track row right below the tracks */}
+                <div className="add-track-row">
+                  <button
+                    className="add-track-dock-btn"
+                    onClick={handleAddTrack}
+                    disabled={isRecordingSession}
+                    title="Añadir pista (N)"
+                  >
+                    <Plus size={14} />
+                    <span>Añadir pista</span>
+                  </button>
+                  <div
+                    className="add-track-spacer"
+                    style={{ width: laneWidthPx, minWidth: laneWidthPx }}
+                  />
+                </div>
+              </main>
             </div>
           </div>
-
-          <main className="arrangement-area">
-            {project.tracks.map((track, idx) => {
-              const isRecordingThis =
-                isRecordingSession && telemetry.recordingTrackId === track.id;
-              const isSavingThis = savingTake?.trackId === track.id;
-              return (
-                <TrackRow
-                  key={track.id}
-                  track={track}
-                  index={idx}
-                  accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
-                  selected={selectedTrackId === track.id}
-                  isRecordingThis={isRecordingThis}
-                  isSavingThis={isSavingThis}
-                  anyRecording={isRecordingSession || Boolean(savingTake)}
-                  playheadSecs={telemetry.playheadSecs}
-                  visibleDuration={visibleDuration}
-                  recordingDurationSecs={
-                    isSavingThis
-                      ? savingTake.durationSecs
-                      : telemetry.recordingDurationSecs
-                  }
-                  recordingPeaks={
-                    isSavingThis
-                      ? savingTake.peaks
-                      : isRecordingThis
-                      ? telemetry.recordingPeaks
-                      : []
-                  }
-                  bpm={project.bpm}
-                  beatsPerBar={project.beatsPerBar}
-                  onSelect={() => setSelectedTrackId(track.id)}
-                  onOpenTrackFx={() => {
-                    setSelectedTrackId(track.id);
-                    setFxScope("track");
-                    setShowFxInspector(true);
-                  }}
-                  onRecordToggle={() => handleStartOrStopRecord(track.id)}
-                  onUpdate={async (patch) => {
-                    try {
-                      const updated = await api.updateTrack(track.id, patch);
-                      setProject(updated);
-                    } catch (e) {
-                      flashStatus(`Error actualizando pista: ${e}`);
-                    }
-                  }}
-                  onDeleteTrack={async () => {
-                    try {
-                      const updated = await api.deleteTrack(track.id);
-                      setProject(updated);
-                      if (selectedTrackId === track.id) {
-                        setSelectedTrackId(updated.tracks[0]?.id ?? null);
-                      }
-                    } catch (e) {
-                      flashStatus(`Error eliminando pista: ${e}`);
-                    }
-                  }}
-                  onDeleteTake={async (takeId) => {
-                    try {
-                      const updated = await api.deleteTake(track.id, takeId);
-                      setProject(updated);
-                    } catch (e) {
-                      flashStatus(`Error borrando toma: ${e}`);
-                    }
-                  }}
-                  onSeek={(secs) => api.seek(secs)}
-                />
-              );
-            })}
-
-            {/* Natural docked Add Track row right below the tracks */}
-            <div className="add-track-row">
-              <button
-                className="add-track-dock-btn"
-                onClick={handleAddTrack}
-                disabled={isRecordingSession}
-                title="Añadir pista (N)"
-              >
-                <Plus size={14} />
-                <span>Añadir pista</span>
-              </button>
-              <div className="add-track-spacer" />
-            </div>
-          </main>
 
           {/* Non-shifting Floating Recording HUD */}
           {isRecordingSession && (
@@ -1447,7 +1741,8 @@ export default function App() {
 
         {showFxInspector && (() => {
           const selIdx = project.tracks.findIndex((t) => t.id === selectedTrackId);
-          const selectedTrack = selIdx >= 0 ? project.tracks[selIdx] : project.tracks[0] ?? null;
+          const selectedTrack =
+            selIdx >= 0 ? project.tracks[selIdx] : project.tracks[0] ?? null;
           const selColor =
             selIdx >= 0
               ? TRACK_COLORS[selIdx % TRACK_COLORS.length]
@@ -1459,6 +1754,14 @@ export default function App() {
               selectedTrackColor={selColor}
               scope={fxScope}
               onScopeChange={setFxScope}
+              mode={fxPanelMode}
+              onModeChange={setFxPanelMode}
+              dockWidth={fxDockWidth}
+              onDockWidthChange={setFxDockWidth}
+              floatRect={fxFloatRect}
+              onFloatRectChange={setFxFloatRect}
+              uiScale={uiScale}
+              focusPulseKey={fxFocusPulse}
               telemetry={telemetry}
               isRecordingSession={isRecordingSession}
               processingDenoise={processingDenoise}
@@ -1466,6 +1769,7 @@ export default function App() {
               onDenoiseStrengthChange={handleDenoiseStrengthChange}
               onUpdateTrackFx={handleUpdateTrackFx}
               onCaptureNoiseProfile={handleCaptureNoiseProfile}
+              onCancelNoiseCapture={handleCancelNoiseCapture}
               onClearNoiseProfile={handleClearNoiseProfile}
               onClose={() => setShowFxInspector(false)}
             />
@@ -1473,7 +1777,7 @@ export default function App() {
         })()}
       </div>
 
-      {/* Bottom Status Bar */}
+      {/* Bottom Status Bar with Compact Studio Zoom & Scale Strip */}
       <footer className="statusbar">
         <div className="status-left" title={projectDir}>
           {statusMessage ? (
@@ -1482,13 +1786,102 @@ export default function App() {
             <span className="status-path">{projectDir}</span>
           )}
         </div>
-        <div className="status-shortcuts">
-          <span><kbd>Espacio</kbd> Play</span>
-          <span><kbd>R</kbd> Grabar</span>
-          <span><kbd>Enter</kbd> / <kbd>0</kbd> Inicio</span>
-          <span><kbd>K</kbd> Metrónomo</span>
-          <span><kbd>E</kbd> Efectos</span>
-          <span><kbd>B</kbd> Bypass</span>
+
+        <div className="status-view-strip">
+          {/* Horizontal Timeline Zoom */}
+          <div
+            className="view-control-group"
+            title="Zoom horizontal de pistas (Ctrl + Rueda)"
+          >
+            <button
+              className="view-mini-btn"
+              onClick={() => adjustTimelineZoom(1 / 1.35)}
+              disabled={timelineZoom <= 1.01}
+              title="Alejar pistas"
+            >
+              <ZoomOut size={12} />
+            </button>
+            <button
+              className="view-readout-btn"
+              onClick={() => setTimelineZoom(1)}
+              title="Ajustar todo a la pantalla (100%)"
+            >
+              {Math.round(timelineZoom * 100)}%
+            </button>
+            <button
+              className="view-mini-btn"
+              onClick={() => adjustTimelineZoom(1.35)}
+              disabled={timelineZoom >= 11.9}
+              title="Acercar pistas"
+            >
+              <ZoomIn size={12} />
+            </button>
+          </div>
+
+          <span className="view-sep" />
+
+          {/* Vertical Track Height */}
+          <div className="view-control-group" title="Altura de pistas">
+            <button
+              className="view-mini-btn"
+              onClick={() => setTrackHeight((h) => Math.max(72, h - 12))}
+              disabled={trackHeight <= 72}
+              title="Pistas más compactas"
+            >
+              <Minus size={11} />
+            </button>
+            <button
+              className="view-readout-btn icon-readout"
+              onClick={() => setTrackHeight(98)}
+              title="Restablecer altura de pistas"
+            >
+              <MoveVertical size={11} />
+            </button>
+            <button
+              className="view-mini-btn"
+              onClick={() => setTrackHeight((h) => Math.min(156, h + 12))}
+              disabled={trackHeight >= 156}
+              title="Pistas más altas"
+            >
+              <Plus size={11} />
+            </button>
+          </div>
+
+          <span className="view-sep" />
+
+          {/* Global UI Scale */}
+          <div
+            className="view-control-group"
+            title="Tamaño de la interfaz (Ctrl + / Ctrl − / Ctrl 0)"
+          >
+            <span className="view-tag">UI</span>
+            <button
+              className="view-mini-btn"
+              onClick={() => adjustUiScale(-0.05)}
+              disabled={uiScale <= 0.86}
+              title="Reducir interfaz (Ctrl −)"
+            >
+              <Minus size={11} />
+            </button>
+            <button
+              className="view-readout-btn"
+              onClick={() => setUiScale(1)}
+              title="Restablecer tamaño (Ctrl 0)"
+            >
+              {Math.round(uiScale * 100)}%
+            </button>
+            <button
+              className="view-mini-btn"
+              onClick={() => adjustUiScale(0.05)}
+              disabled={uiScale >= 1.24}
+              title="Aumentar interfaz (Ctrl +)"
+            >
+              <Plus size={11} />
+            </button>
+          </div>
+
+          <span className="view-sep" />
+
           <button className="shortcuts-link" onClick={() => setShowShortcuts(true)}>
             <kbd>?</kbd> Atajos
           </button>

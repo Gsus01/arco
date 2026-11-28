@@ -5,6 +5,7 @@ interface NoiseSpectrumCanvasProps {
   denoise: DenoiseSettings;
   capturing: boolean;
   captureProgress: number; // 0..1 while capturing 2s
+  processing?: boolean;
 }
 
 function formatAgo(unixSecs: number): string {
@@ -21,6 +22,7 @@ export const NoiseSpectrumCanvas: React.FC<NoiseSpectrumCanvasProps> = ({
   denoise,
   capturing,
   captureProgress,
+  processing = false,
 }) => {
   const W = 264;
   const H = 68;
@@ -34,7 +36,12 @@ export const NoiseSpectrumCanvas: React.FC<NoiseSpectrumCanvasProps> = ({
   const bands = meta?.spectrumBands ?? [];
 
   return (
-    <div className={`fx-viz-box ${denoise.enabled || capturing ? "" : "dimmed"}`}>
+    <div
+      className={`fx-viz-box ${denoise.enabled || capturing ? "" : "dimmed"} ${
+        processing ? "fx-viz-processing" : ""
+      }`}
+    >
+      {processing && <div className="fx-viz-shimmer" />}
       <svg viewBox={`0 0 ${W} ${H}`} className="fx-viz-svg" preserveAspectRatio="none">
         {/* Shaded High-Pass 150 Hz cut region */}
         {denoise.highPassEnabled && (
@@ -100,7 +107,6 @@ export const NoiseSpectrumCanvas: React.FC<NoiseSpectrumCanvasProps> = ({
               const barW = W / bands.length;
               const x = idx * barW;
               const barH = Math.max(2, val * (H - 18));
-              // Highlight reduced portion according to current intensity
               const reducedH = barH * (denoise.enabled ? denoise.strength * 0.85 : 0);
               return (
                 <g key={idx}>
@@ -171,7 +177,7 @@ export const NoiseSpectrumCanvas: React.FC<NoiseSpectrumCanvasProps> = ({
               fontSize="10.5"
               fontWeight="600"
             >
-              Analizando silencio... {(captureProgress * 2).toFixed(1)} s
+              Escuchando silencio... {(captureProgress * 2).toFixed(1)} s
             </text>
           </>
         )}

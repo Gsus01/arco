@@ -17,6 +17,9 @@ fn default_reverb_send() -> f32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackFxConfig {
+    /// When true, this track plays 100% raw/dry (ignores global reverb, global denoise, and track FX).
+    #[serde(default)]
+    pub bypass: bool,
     /// Per-track send amount to the shared master reverb bus: 0.0 (dry) .. 1.0 (default) .. 1.5 (distant)
     #[serde(default = "default_reverb_send")]
     pub reverb_send: f32,
@@ -33,10 +36,32 @@ pub struct TrackFxConfig {
 impl Default for TrackFxConfig {
     fn default() -> Self {
         Self {
+            bypass: false,
             reverb_send: 1.0,
             eq: EqSettings::default(),
             compressor: CompressorSettings::default(),
             denoise_override: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_fx_config_deserializes_legacy_json_without_bypass() {
+        let legacy = r#"{"reverbSend": 0.75}"#;
+        let parsed: TrackFxConfig = serde_json::from_str(legacy).expect("legacy track fx json");
+        assert!(!parsed.bypass);
+        assert!((parsed.reverb_send - 0.75).abs() < 1e-6);
+        assert!(!parsed.eq.enabled);
+        assert!(!parsed.compressor.enabled);
+        assert!(parsed.denoise_override.is_none());
+
+        let with_bypass = r#"{"bypass": true}"#;
+        let parsed2: TrackFxConfig = serde_json::from_str(with_bypass).expect("bypass json");
+        assert!(parsed2.bypass);
+        assert!((parsed2.reverb_send - 1.0).abs() < 1e-6);
     }
 }

@@ -350,12 +350,13 @@ where
 
     for (idx, (track, wav_path)) in audible_tracks.into_iter().enumerate() {
         let base_p = 0.08 + (idx as f32 / total_tracks as f32) * 0.42;
+        let track_bypassed = project.fx_bypass || track.fx.bypass;
         let effective_denoise = track
             .fx
             .denoise_override
             .as_ref()
             .unwrap_or(&project.denoise);
-        let apply_dn = !project.fx_bypass && effective_denoise.enabled;
+        let apply_dn = !track_bypassed && effective_denoise.enabled;
 
         if apply_dn {
             on_progress(
@@ -377,7 +378,7 @@ where
         };
 
         // Per-track real-time chain (EQ -> Compressor)
-        if !project.fx_bypass {
+        if !track_bypassed {
             if track.fx.eq.enabled {
                 let mut eq = ThreeBandEq::new(sr);
                 for s in &mut samples {
@@ -431,7 +432,11 @@ where
         let (gl, gr) = pan_gains(track.pan);
         let gain_l = track.gain * gl;
         let gain_r = track.gain * gr;
-        let send = track.fx.reverb_send.clamp(0.0, 1.5);
+        let send = if track.fx.bypass {
+            0.0
+        } else {
+            track.fx.reverb_send.clamp(0.0, 1.5)
+        };
 
         for (i, &s) in samples.iter().enumerate() {
             let dst = i as i64 + *offset_samples;

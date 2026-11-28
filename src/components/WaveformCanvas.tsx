@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 interface WaveformCanvasProps {
   peaks: number[];
@@ -44,6 +44,15 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   onSeek,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [sizeTick, setSizeTick] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ro = new ResizeObserver(() => setSizeTick((t) => t + 1));
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -51,22 +60,27 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (w <= 0 || h <= 0 || rect.width <= 0 || rect.height <= 0) return;
 
-    canvas.width = Math.floor(rect.width * dpr);
-    canvas.height = Math.floor(rect.height * dpr);
-    ctx.scale(dpr, dpr);
+    const dpr = window.devicePixelRatio || 1;
+    const scaleX = Math.min((rect.width * dpr) / w, Math.max(1, 14000 / w));
+    const scaleY = Math.min((rect.height * dpr) / h, Math.max(1, 2000 / h));
 
-    const w = rect.width;
-    const h = rect.height;
+    canvas.width = Math.max(1, Math.round(w * scaleX));
+    canvas.height = Math.max(1, Math.round(h * scaleY));
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
-    // Alternating bar background shading (Logic-inspired subtle cadence)
+    // Alternating bar background shading
     ctx.fillStyle = "#161618";
     ctx.fillRect(0, 0, w, h);
 
-    const secPerBar = (60 / Math.max(20, bpm)) * Math.max(1, beatsPerBar);
+    const secPerBeat = 60 / Math.max(20, bpm);
+    const secPerBar = secPerBeat * Math.max(1, beatsPerBar);
+    const pxPerBar = (secPerBar / visibleDuration) * w;
+
     let barIdx = 0;
     for (let t = 0; t <= visibleDuration; t += secPerBar) {
       const x = (t / visibleDuration) * w;
@@ -84,6 +98,20 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.moveTo(Math.round(x) + 0.5, 0);
       ctx.lineTo(Math.round(x) + 0.5, h);
       ctx.stroke();
+
+      // Subtle beat subdivisions when zoomed in
+      if (pxPerBar >= 90) {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.018)";
+        for (let b = 1; b < beatsPerBar; b++) {
+          const bx = Math.round(((t + b * secPerBeat) / visibleDuration) * w) + 0.5;
+          if (bx > w) break;
+          ctx.beginPath();
+          ctx.moveTo(bx, 0);
+          ctx.lineTo(bx, h);
+          ctx.stroke();
+        }
+      }
+
       barIdx++;
     }
 
@@ -94,35 +122,31 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       const clipWidth = Math.max(4, (takeDurationSecs / visibleDuration) * w);
       const rx = Math.max(0, startX);
       const ry = 5;
-      const rh = h - 10;
-      const headerH = 16;
+      const rh = Math.max(24, h - 10);
+      const headerH = h < 80 ? 14 : 16;
       const waveTop = ry + headerH;
-      const waveH = rh - headerH;
+      const waveH = Math.max(10, rh - headerH);
       const midY = waveTop + waveH / 2;
 
       const regionColor = muted ? "#52525b" : accentColor;
 
-      // Region container
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(rx, ry, clipWidth, rh, 4);
       ctx.clip();
 
-      // Region body fill
       ctx.fillStyle = hexToRgba(regionColor, muted ? 0.14 : 0.22);
       ctx.fillRect(rx, ry, clipWidth, rh);
 
-      // Region top header strip
       ctx.fillStyle = hexToRgba(regionColor, muted ? 0.28 : 0.55);
       ctx.fillRect(rx, ry, clipWidth, headerH);
 
       if (takeLabel && clipWidth > 44) {
         ctx.fillStyle = muted ? "rgba(255,255,255,0.55)" : "rgba(255,255,255,0.92)";
         ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-        ctx.fillText(takeLabel, rx + 6, ry + 11.5);
+        ctx.fillText(takeLabel, rx + 6, ry + (headerH - 4.5));
       }
 
-      // Center zero line inside region
       ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -130,13 +154,14 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.lineTo(rx + clipWidth, midY);
       ctx.stroke();
 
-      // Crisp waveform bars
-      ctx.fillStyle = muted ? "rgba(212, 212, 216, 0.45)" : "rgba(250, 250, 250, 0.88)";
+      ctx.fillStyle = muted
+        ? "rgba(212, 212, 216, 0.45)"
+        : "rgba(250, 250, 250, 0.88)";
       const stepPx = clipWidth / peaks.length;
       const drawW = Math.max(1, stepPx * 0.85);
       for (let i = 0; i < peaks.length; i++) {
         const x = startX + i * stepPx;
-        if (x < -2 || x > w + 2) continue;
+        if (x < -drawW - 2 || x > w + 2) continue;
         const amp = Math.max(0.025, peaks[i]);
         const halfH = amp * (waveH * 0.44);
         ctx.fillRect(x, midY - halfH, drawW, halfH * 2);
@@ -144,7 +169,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
       ctx.restore();
 
-      // Crisp region outline
       ctx.strokeStyle = hexToRgba(regionColor, muted ? 0.35 : 0.72);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -156,10 +180,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     if (isRecording || isSaving) {
       const recW = Math.max(8, (Math.max(0, recordingDurationSecs) / visibleDuration) * w);
       const ry = 5;
-      const rh = h - 10;
-      const headerH = 16;
+      const rh = Math.max(24, h - 10);
+      const headerH = h < 80 ? 14 : 16;
       const waveTop = ry + headerH;
-      const waveH = rh - headerH;
+      const waveH = Math.max(10, rh - headerH);
       const midY = waveTop + waveH / 2;
 
       ctx.save();
@@ -180,10 +204,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       if (recW > 56) {
         ctx.fillStyle = "#fff";
         ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-        ctx.fillText(isSaving ? "Guardando..." : "Grabando...", 6, ry + 11.5);
+        ctx.fillText(isSaving ? "Guardando..." : "Grabando...", 6, ry + (headerH - 4.5));
       }
 
-      // Center zero line
       ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -191,7 +214,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.lineTo(recW, midY);
       ctx.stroke();
 
-      // Live real-time waveform bars
       if (recordingPeaks.length > 0) {
         ctx.fillStyle = isSaving
           ? "rgba(250, 250, 250, 0.82)"
@@ -241,11 +263,13 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     recordingDurationSecs,
     recordingPeaks,
     muted,
+    sizeTick,
   ]);
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (isRecording) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     onSeek(ratio * visibleDuration);
   };

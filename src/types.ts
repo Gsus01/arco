@@ -64,6 +64,7 @@ export interface DenoiseSettings {
 }
 
 export interface TrackFxConfig {
+  bypass: boolean;
   reverbSend: number;
   eq: EqSettings;
   compressor: CompressorSettings;
@@ -156,4 +157,8 @@ export interface ExportSummary {
 export interface ExportProgressEvent {
   progress: number;
   stage: string;
+}
+
+export interface FxProcessingEvent {
+  busy: boolean;
 }

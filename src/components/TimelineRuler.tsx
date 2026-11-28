@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 interface TimelineRulerProps {
   visibleDuration: number;
@@ -7,6 +7,12 @@ interface TimelineRulerProps {
   beatsPerBar: number;
   isRecording: boolean;
   onSeek: (secs: number) => void;
+}
+
+function formatMiniTime(secs: number): string {
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 export const TimelineRuler: React.FC<TimelineRulerProps> = ({
@@ -19,6 +25,15 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
+  const [sizeTick, setSizeTick] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ro = new ResizeObserver(() => setSizeTick((t) => t + 1));
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -26,16 +41,18 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (w <= 0 || h <= 0 || rect.width <= 0 || rect.height <= 0) return;
 
-    canvas.width = Math.floor(rect.width * dpr);
-    canvas.height = Math.floor(rect.height * dpr);
-    ctx.scale(dpr, dpr);
+    const dpr = window.devicePixelRatio || 1;
+    const scaleX = Math.min((rect.width * dpr) / w, Math.max(1, 14000 / w));
+    const scaleY = Math.min((rect.height * dpr) / h, Math.max(1, 2000 / h));
 
-    const w = rect.width;
-    const h = rect.height;
+    canvas.width = Math.max(1, Math.round(w * scaleX));
+    canvas.height = Math.max(1, Math.round(h * scaleY));
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
     ctx.fillStyle = "#1d1d20";
     ctx.fillRect(0, 0, w, h);
@@ -50,7 +67,7 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
     for (let t = 0; t <= visibleDuration; t += secPerBar) {
       const x = Math.round((t / visibleDuration) * w) + 0.5;
       // Bar tick
-      ctx.strokeStyle = "rgba(255,255,255,0.22)";
+      ctx.strokeStyle = "rgba(255,255,255,0.24)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, h - 10);
@@ -58,20 +75,38 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
       ctx.stroke();
 
       if (barIdx % labelEvery === 0) {
-        ctx.fillStyle = "rgba(255,255,255,0.62)";
-        ctx.fillText(`${barIdx + 1}`, x + 4, 11);
+        ctx.fillStyle = "rgba(255,255,255,0.68)";
+        const barLabel =
+          pxPerBar >= 150 ? `${barIdx + 1} (${formatMiniTime(t)})` : `${barIdx + 1}`;
+        ctx.fillText(barLabel, x + 4, 11);
       }
 
-      // Beat minor ticks if wide enough
-      if (pxPerBar >= 52) {
-        ctx.strokeStyle = "rgba(255,255,255,0.09)";
+      // Beat minor ticks (and beat numbers when zoomed in deeply)
+      if (pxPerBar >= 44) {
         for (let b = 1; b < beatsPerBar; b++) {
-          const bx = Math.round(((t + b * secPerBeat) / visibleDuration) * w) + 0.5;
-          if (bx > w) break;
+          const bt = t + b * secPerBeat;
+          if (bt > visibleDuration) break;
+          const bx = Math.round((bt / visibleDuration) * w) + 0.5;
+          ctx.strokeStyle = "rgba(255,255,255,0.11)";
           ctx.beginPath();
-          ctx.moveTo(bx, h - 5);
+          ctx.moveTo(bx, h - 6);
           ctx.lineTo(bx, h);
           ctx.stroke();
+
+          if (pxPerBar >= 165) {
+            ctx.fillStyle = "rgba(255,255,255,0.3)";
+            ctx.fillText(`${barIdx + 1}.${b + 1}`, bx + 3, 11);
+          }
+
+          // Half-beat subdivisions at very high zoom
+          if (pxPerBar >= 260) {
+            const halfX = Math.round(((bt - secPerBeat * 0.5) / visibleDuration) * w) + 0.5;
+            ctx.strokeStyle = "rgba(255,255,255,0.05)";
+            ctx.beginPath();
+            ctx.moveTo(halfX, h - 3);
+            ctx.lineTo(halfX, h);
+            ctx.stroke();
+          }
         }
       }
       barIdx++;
@@ -97,11 +132,12 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
       ctx.lineTo(px, h);
       ctx.stroke();
     }
-  }, [visibleDuration, playheadSecs, bpm, beatsPerBar, isRecording]);
+  }, [visibleDuration, playheadSecs, bpm, beatsPerBar, isRecording, sizeTick]);
 
   const seekAtEvent = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (isRecording) return;
     const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     onSeek(ratio * visibleDuration);
   };

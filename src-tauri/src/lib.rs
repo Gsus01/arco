@@ -35,6 +35,7 @@ pub fn run() {
             commands::open_project,
             commands::update_project_settings,
             commands::capture_noise_profile,
+            commands::cancel_noise_capture,
             commands::clear_noise_profile,
             commands::add_track,
             commands::delete_track,

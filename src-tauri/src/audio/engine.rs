@@ -84,6 +84,7 @@ pub struct LoadedTrack {
     pub muted: bool,
     pub solo: bool,
     pub offset_samples: i64,
+    pub fx_bypass: bool,
     pub reverb_send: f32,
     pub eq: EqSettings,
     pub compressor: CompressorSettings,
@@ -160,6 +161,7 @@ struct EngineShared {
     pre_delay_remaining_samples: AtomicI64,
     capture_enabled: AtomicBool,
     noise_capture_enabled: AtomicBool,
+    noise_capture_cancel: AtomicBool,
 
     bpm_x100: AtomicU32,
     beats_per_bar: AtomicU8,
@@ -216,6 +218,7 @@ impl EngineShared {
             pre_delay_remaining_samples: AtomicI64::new(0),
             capture_enabled: AtomicBool::new(false),
             noise_capture_enabled: AtomicBool::new(false),
+            noise_capture_cancel: AtomicBool::new(false),
             bpm_x100: AtomicU32::new(10000),
             beats_per_bar: AtomicU8::new(4),
             count_in_bars: AtomicU8::new(1),
@@ -684,8 +687,20 @@ impl AudioEngine {
         }
     }
 
+    pub fn cancel_noise_capture(&self) {
+        self.shared
+            .noise_capture_cancel
+            .store(true, Ordering::Release);
+        self.shared
+            .noise_capture_enabled
+            .store(false, Ordering::Release);
+    }
+
     pub fn capture_noise_samples(&self, duration_secs: f32) -> Result<Vec<f32>> {
         self.stop_playback();
+        self.shared
+            .noise_capture_cancel
+            .store(false, Ordering::Release);
         {
             let mut buf = self.shared.noise_capture_buf.lock().unwrap();
             buf.clear();
@@ -694,11 +709,30 @@ impl AudioEngine {
         self.shared
             .noise_capture_enabled
             .store(true, Ordering::Release);
-        thread::sleep(Duration::from_millis((duration_secs * 1000.0) as u64));
+
+        let total_ms = (duration_secs * 1000.0) as u64;
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(total_ms) {
+            if self.shared.noise_capture_cancel.load(Ordering::Acquire) {
+                self.shared
+                    .noise_capture_enabled
+                    .store(false, Ordering::Release);
+                if let Ok(mut buf) = self.shared.noise_capture_buf.lock() {
+                    buf.clear();
+                }
+                return Err(anyhow!("Captura cancelada."));
+            }
+            thread::sleep(Duration::from_millis(35));
+        }
+
         self.shared
             .noise_capture_enabled
             .store(false, Ordering::Release);
         thread::sleep(Duration::from_millis(30));
+
+        if self.shared.noise_capture_cancel.load(Ordering::Acquire) {
+            return Err(anyhow!("Captura cancelada."));
+        }
 
         let samples = {
             let mut buf = self.shared.noise_capture_buf.lock().unwrap();
@@ -1187,7 +1221,8 @@ fn render_stereo_frame(
                         0.0
                     };
 
-                    if !fx_bypass {
+                    let track_bypassed = fx_bypass || tr.fx_bypass;
+                    if !track_bypassed {
                         if let Some(tr_dsp) = dsp.track_dsps.get_mut(i) {
                             if tr.eq.enabled {
                                 s = tr_dsp.eq.process(s, tr.eq);
@@ -1209,7 +1244,11 @@ fn render_stereo_frame(
                         let tr_val = g * gr;
                         dry_l += tl;
                         dry_r += tr_val;
-                        let send = tr.reverb_send.clamp(0.0, 1.5);
+                        let send = if track_bypassed {
+                            0.0
+                        } else {
+                            tr.reverb_send.clamp(0.0, 1.5)
+                        };
                         if send > 0.001 {
                             send_l += tl * send;
                             send_r += tr_val * send;

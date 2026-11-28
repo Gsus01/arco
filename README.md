@@ -16,11 +16,15 @@ Construido con **Tauri v2** (motor de audio en **Rust** + interfaz en **React/Ty
   - Múltiples tomas por pista, controles de volumen (dB), paneo rotatorio, Mute, Solo y ajuste fino de desfase (`ms`).
   - **Calibración automática de latencia** mediante 4 *chirps* en cuadratura invariantes a fase.
 - **Rack modular de efectos no destructivos (Mezcla global y por pista):**
-  - **Panel lateral de Efectos (`E`)** con **Bypass global A/B (`B`)** y vúmetro de salida estéreo en directo.
+  - **Ventana flotante o panel lateral anclable de Efectos (`E`)** redimensionable (con vista automática a 2 columnas al ensanchar), con comparación **Audio original (`B`)** y vúmetro de salida estéreo en directo.
+  - **Indicador de 3 estados por pista (`Sin FX` / `Global` / `Propios`)** con encendido directo desde la pista.
   - **Reverb de sala** compartida (Estudio / Cámara / Auditorio) con gráfica de decaimiento y **envío independiente por pista** (`0%` seco a `150%` fondo).
-  - **Reducción de ruido espectral** (STFT + paso alto 150 Hz) con **espectro visual de 48 bandas** y medición real del suelo de ruido en dBFS, heredable desde global o personalizable por pista.
+  - **Reducción de ruido espectral** (STFT + filtro graves 150 Hz) procesada en paralelo en segundo plano, con **espectro visual de 48 bandas**, medición del suelo de ruido en dBFS y captura cancelable de 2 s.
   - **Ecualizador de 3 bandas** (Cuerpo / Presencia / Brillo) con curva de respuesta en tiempo real y presets acústicos.
-  - **Compresor musical** (*soft-knee*) con medidor de reducción de ganancia (`GR`) en directo.
+  - **Compresor musical** (*soft-knee*) con medidor de reducción en directo.
+- **Espacio de trabajo adaptable:**
+  - **Zoom horizontal** de la línea de tiempo (`Ctrl + Rueda` anclado al cursor) y desplazamiento horizontal (`Shift + Rueda`) con cabeceras de pista fijas.
+  - **Altura de pistas ajustable**, divisor arrastrable en las cabeceras de pista y **escala global de interfaz** (`Ctrl + +` / `Ctrl + -` / `Ctrl + 0`).
 - **Formato abierto y exportación:**
   - Cada proyecto es una carpeta con `project.json` y tomas WAV sin comprimir en `takes/`.
   - Exportación a **WAV estéreo de 24 bits / 48 kHz** con barra de progreso y normalización opcional a `-1 dBFS`.
@@ -57,7 +61,9 @@ cargo test
 - `↑` / `↓` o `1`–`9` — Seleccionar pista
 - `K` — Activar / desactivar metrónomo
 - `M` / `S` — *Mute* / *Solo* de la pista seleccionada
-- `E` — Abrir / cerrar el panel de Efectos
-- `B` — Bypass global de efectos (comparación A/B)
+- `E` — Abrir / cerrar la ventana de Efectos
+- `B` — Desactivar / reactivar todos los efectos (escuchar audio original)
+- `Ctrl + Rueda` / `Shift + Rueda` — Zoom horizontal / desplazamiento por las pistas
+- `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` — Aumentar / reducir / restablecer tamaño de la interfaz
 - `N` — Añadir nueva pista
 - `?` — Mostrar / ocultar atajos

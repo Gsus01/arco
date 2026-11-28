@@ -17,16 +17,25 @@ const SHORTCUT_GROUPS = [
     ],
   },
   {
-    title: "Metrónomo y pistas",
+    title: "Metrónomo, pistas y efectos",
     items: [
       { keys: ["K"], desc: "Activar / desactivar metrónomo" },
       { keys: ["↑", "↓"], desc: "Seleccionar pista anterior / siguiente" },
       { keys: ["1 – 9"], desc: "Ir a la pista 1..9" },
       { keys: ["M"], desc: "Silenciar (Mute) la pista seleccionada" },
       { keys: ["S"], desc: "Solo en la pista seleccionada" },
-      { keys: ["E"], desc: "Abrir / cerrar panel de Efectos" },
-      { keys: ["B"], desc: "Bypass global de FX (comparar A/B)" },
+      { keys: ["E"], desc: "Abrir / cerrar ventana de Efectos" },
+      { keys: ["B"], desc: "Desactivar / reactivar todos los efectos (comparar original)" },
       { keys: ["N"], desc: "Añadir nueva pista" },
+    ],
+  },
+  {
+    title: "Vista y zoom",
+    items: [
+      { keys: ["Ctrl + Rueda"], desc: "Acercar / alejar la línea de tiempo" },
+      { keys: ["Shift + Rueda"], desc: "Desplazar horizontalmente por las pistas" },
+      { keys: ["Ctrl + +", "Ctrl + −"], desc: "Aumentar / reducir tamaño de la interfaz" },
+      { keys: ["Ctrl + 0"], desc: "Restablecer escala de interfaz (100%)" },
       { keys: ["?"], desc: "Mostrar / ocultar atajos" },
     ],
   },

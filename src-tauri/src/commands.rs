@@ -30,6 +30,25 @@ pub struct ExportProgressEvent {
     pub stage: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FxProcessingEvent {
+    pub busy: bool,
+}
+
+/// Strips heavy 1025-bin raw FFT noise_profile vectors before sending Project over IPC
+/// (React only needs the compact 48-band `profile_meta`). Raw profiles stay intact in memory & project.json.
+fn project_for_ui(p: &Project) -> Project {
+    let mut ui = p.clone();
+    ui.denoise.noise_profile = None;
+    for tr in &mut ui.tracks {
+        if let Some(ref mut dn) = tr.fx.denoise_override {
+            dn.noise_profile = None;
+        }
+    }
+    ui
+}
+
 fn denoise_cache_key(d: &DenoiseSettings) -> String {
     let prof_sig: f32 = d
         .noise_profile
@@ -45,10 +64,11 @@ fn denoise_cache_key(d: &DenoiseSettings) -> String {
 pub struct AppStateInner {
     pub project_dir: Mutex<PathBuf>,
     pub project: Mutex<Project>,
+    /// Serializes background disk saves so rapid slider edits never race on Windows.
+    pub save_mutex: Mutex<()>,
     /// Untouched raw take audio buffers (48 kHz mono f32).
     pub take_buffers: Mutex<HashMap<String, Arc<Vec<f32>>>>,
-    /// Non-destructive denoised cache keyed by `(take_id, denoise_cache_key)` so both global
-    /// and per-track denoise overrides cache independently and A/B bypass is 0 ms instant!
+    /// Non-destructive denoised cache keyed by `(take_id, denoise_cache_key)`.
     pub denoised_cache: Mutex<HashMap<(String, String), Arc<Vec<f32>>>>,
     /// Monotonic counter so rapid slider drags cancel stale background denoise passes.
     pub sync_generation: AtomicU64,
@@ -75,21 +95,30 @@ impl AppState {
         let inner = Arc::new(AppStateInner {
             project_dir: Mutex::new(default_dir),
             project: Mutex::new(project),
+            save_mutex: Mutex::new(()),
             take_buffers: Mutex::new(HashMap::new()),
             denoised_cache: Mutex::new(HashMap::new()),
             sync_generation: AtomicU64::new(0),
             engine,
         });
         let state = Self(inner);
-        state.0.sync_engine(None);
+        state.0.sync_engine(None, None);
         state
     }
 }
 
 impl AppStateInner {
+    /// Serializes saving the latest in-memory project snapshot to disk.
+    pub fn save_current_project(&self) {
+        let _guard = self.save_mutex.lock().unwrap();
+        let dir = self.project_dir.lock().unwrap().clone();
+        let latest = self.project.lock().unwrap().clone();
+        let _ = save_project(&dir, &latest);
+    }
     /// Synchronizes transport settings, master FX, per-track FX, and track buffers with the RT engine.
-    /// Heavy FFT denoising runs OUTSIDE all mutexes and cancels early if superseded by a newer update.
-    pub fn sync_engine(&self, recording_track_id: Option<&str>) {
+    /// Multi-track FFT denoising runs in parallel across CPU cores OUTSIDE all mutexes and emits
+    /// `arco:fx-processing` so the UI shows a smooth spinner without ever stalling.
+    pub fn sync_engine(&self, recording_track_id: Option<&str>, app: Option<&AppHandle>) {
         let my_gen = self.sync_generation.fetch_add(1, Ordering::AcqRel) + 1;
 
         let dir = self.project_dir.lock().unwrap().clone();
@@ -109,7 +138,6 @@ impl AppStateInner {
             project.master_compressor,
         );
 
-        // Step 1: Collect raw take buffers
         let mut raw_per_track: Vec<Option<(String, Arc<Vec<f32>>)>> =
             Vec::with_capacity(project.tracks.len());
 
@@ -140,18 +168,19 @@ impl AppStateInner {
             raw_per_track.push(Some((take_id.clone(), raw_arc)));
         }
 
-        // Step 2: Resolve effective denoised buffer per track (respecting global bypass & per-track overrides)
         let mut resolved: Vec<Arc<Vec<f32>>> = Vec::with_capacity(project.tracks.len());
         let mut jobs: Vec<(usize, String, String, Arc<Vec<f32>>, DenoiseSettings)> = Vec::new();
 
         {
             let dn_guard = self.denoised_cache.lock().unwrap();
-            for (idx, (track, raw_opt)) in project.tracks.iter().zip(raw_per_track.iter()).enumerate() {
+            for (idx, (track, raw_opt)) in
+                project.tracks.iter().zip(raw_per_track.iter()).enumerate()
+            {
                 let Some((take_id, raw_arc)) = raw_opt else {
                     resolved.push(Arc::new(Vec::new()));
                     continue;
                 };
-                if raw_arc.is_empty() || project.fx_bypass {
+                if raw_arc.is_empty() || project.fx_bypass || track.fx.bypass {
                     resolved.push(Arc::clone(raw_arc));
                     continue;
                 }
@@ -168,34 +197,69 @@ impl AppStateInner {
                 if let Some(hit) = dn_guard.get(&(take_id.clone(), key.clone())) {
                     resolved.push(Arc::clone(hit));
                 } else {
-                    resolved.push(Arc::clone(raw_arc)); // placeholder replaced below
-                    jobs.push((idx, take_id.clone(), key, Arc::clone(raw_arc), eff_dn.clone()));
+                    resolved.push(Arc::clone(raw_arc));
+                    jobs.push((
+                        idx,
+                        take_id.clone(),
+                        key,
+                        Arc::clone(raw_arc),
+                        eff_dn.clone(),
+                    ));
                 }
             }
         }
 
-        // Compute any cache misses outside locks
+        // Compute cache misses in parallel across CPU cores outside all locks
         if !jobs.is_empty() {
-            let mut newly_computed: Vec<((String, String), Arc<Vec<f32>>)> = Vec::new();
-            for (idx, take_id, key, raw_arc, eff_dn) in jobs {
-                if self.sync_generation.load(Ordering::Acquire) != my_gen {
-                    return;
-                }
-                let clean = Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
-                resolved[idx] = Arc::clone(&clean);
-                newly_computed.push(((take_id, key), clean));
+            if let Some(h) = app {
+                let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: true });
             }
+
+            let results: Vec<(usize, String, String, Option<Arc<Vec<f32>>>)> =
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = jobs
+                        .into_iter()
+                        .map(|(idx, take_id, key, raw_arc, eff_dn)| {
+                            let gen_ref = &self.sync_generation;
+                            s.spawn(move || {
+                                if gen_ref.load(Ordering::Acquire) != my_gen {
+                                    return (idx, take_id, key, None);
+                                }
+                                let clean =
+                                    Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
+                                (idx, take_id, key, Some(clean))
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .filter_map(|h| h.join().ok())
+                        .collect()
+                });
+
             if self.sync_generation.load(Ordering::Acquire) != my_gen {
+                // A newer generation is already running and will clear busy when it completes
                 return;
             }
-            let mut dn_guard = self.denoised_cache.lock().unwrap();
-            // Keep cache bounded reasonably (max 32 entries)
-            if dn_guard.len() + newly_computed.len() > 32 {
-                dn_guard.clear();
+
+            {
+                let mut dn_guard = self.denoised_cache.lock().unwrap();
+                if dn_guard.len() + results.len() > 36 {
+                    dn_guard.clear();
+                }
+                for (idx, take_id, key, opt_clean) in results {
+                    if let Some(clean) = opt_clean {
+                        resolved[idx] = Arc::clone(&clean);
+                        dn_guard.insert((take_id, key), clean);
+                    }
+                }
             }
-            for (k, v) in newly_computed {
-                dn_guard.insert(k, v);
+
+            if let Some(h) = app {
+                let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: false });
             }
+        } else if let Some(h) = app {
+            let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: false });
         }
 
         if self.sync_generation.load(Ordering::Acquire) != my_gen {
@@ -214,6 +278,7 @@ impl AppStateInner {
                 muted: track.muted || is_rec_target,
                 solo: if is_rec_target { false } else { track.solo },
                 offset_samples,
+                fx_bypass: track.fx.bypass,
                 reverb_send: track.fx.reverb_send.clamp(0.0, 1.5),
                 eq: track.fx.eq,
                 compressor: track.fx.compressor,
@@ -263,12 +328,11 @@ pub struct ProjectSettingsPatch {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackFxPatch {
+    pub bypass: Option<bool>,
     pub reverb_send: Option<f32>,
     pub eq: Option<EqSettings>,
     pub compressor: Option<CompressorSettings>,
-    /// `Some(None)` clears override (inherit global), `Some(Some(patch))` sets/updates custom override.
     pub denoise_override: Option<Option<DenoisePatch>>,
-    /// Resets all FX on this track back to default inherited state.
     pub reset_all: Option<bool>,
 }
 
@@ -286,6 +350,7 @@ pub struct TrackPatch {
 }
 
 fn build_workspace(inner: &AppStateInner) -> WorkspaceState {
+    let p = inner.project.lock().unwrap().clone();
     WorkspaceState {
         project_dir: inner
             .project_dir
@@ -293,7 +358,7 @@ fn build_workspace(inner: &AppStateInner) -> WorkspaceState {
             .unwrap()
             .to_string_lossy()
             .to_string(),
-        project: inner.project.lock().unwrap().clone(),
+        project: project_for_ui(&p),
         audio_config: inner.engine.get_config(),
     }
 }
@@ -334,6 +399,7 @@ pub async fn set_audio_config(
 pub async fn create_project(
     directory: String,
     name: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WorkspaceState, String> {
     let inner = Arc::clone(&state.0);
@@ -354,7 +420,7 @@ pub async fn create_project(
         inner.take_buffers.lock().unwrap().clear();
         inner.denoised_cache.lock().unwrap().clear();
         inner.engine.seek_samples(0);
-        inner.sync_engine(None);
+        inner.sync_engine(None, Some(&app));
 
         Ok(build_workspace(&inner))
     })
@@ -365,6 +431,7 @@ pub async fn create_project(
 #[tauri::command]
 pub async fn open_project(
     directory: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WorkspaceState, String> {
     let inner = Arc::clone(&state.0);
@@ -378,7 +445,7 @@ pub async fn open_project(
         inner.take_buffers.lock().unwrap().clear();
         inner.denoised_cache.lock().unwrap().clear();
         inner.engine.seek_samples(0);
-        inner.sync_engine(None);
+        inner.sync_engine(None, Some(&app));
 
         Ok(build_workspace(&inner))
     })
@@ -389,13 +456,13 @@ pub async fn open_project(
 #[tauri::command]
 pub async fn update_project_settings(
     patch: ProjectSettingsPatch,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
     let needs_buffer_sync = patch.denoise.is_some() || patch.fx_bypass.is_some();
 
     let updated = {
-        let dir = inner.project_dir.lock().unwrap().clone();
         let mut p = inner.project.lock().unwrap();
         if let Some(name) = patch.name {
             p.name = name;
@@ -461,45 +528,52 @@ pub async fn update_project_settings(
                 p.denoise.high_pass_enabled = hp;
             }
         }
-        save_project(&dir, &p).map_err(|e| e.to_string())?;
         p.clone()
     };
 
-    // Fast path: transport, reverb, master EQ, master compressor only touch atomics (0 ms!)
-    if !needs_buffer_sync {
-        inner.engine.update_transport_settings(
-            updated.bpm,
-            updated.beats_per_bar,
-            updated.count_in_bars,
-            updated.metronome_enabled,
-            updated.metronome_volume,
-        );
-        inner.engine.update_master_fx(
-            updated.fx_bypass,
-            updated.reverb,
-            updated.master_eq,
-            updated.master_compressor,
-        );
-        return Ok(updated);
-    }
+    // Update RT atomics instantaneously (0 ms)
+    inner.engine.update_transport_settings(
+        updated.bpm,
+        updated.beats_per_bar,
+        updated.count_in_bars,
+        updated.metronome_enabled,
+        updated.metronome_volume,
+    );
+    inner.engine.update_master_fx(
+        updated.fx_bypass,
+        updated.reverb,
+        updated.master_eq,
+        updated.master_compressor,
+    );
 
+    let ui_proj = project_for_ui(&updated);
+
+    // Save project.json + run any heavy FFT denoise cleanly in background so UI NEVER blocks!
     let inner_bg = Arc::clone(&inner);
+    let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.sync_engine(None);
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+        inner_bg.save_current_project();
+        if needs_buffer_sync {
+            inner_bg.sync_engine(None, Some(&app_bg));
+        }
+    });
 
-    Ok(updated)
+    Ok(ui_proj)
+}
+
+#[tauri::command]
+pub fn cancel_noise_capture(state: State<'_, AppState>) {
+    state.0.engine.cancel_noise_capture();
 }
 
 #[tauri::command]
 pub async fn capture_noise_profile(
     track_id: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || {
+    let updated = tauri::async_runtime::spawn_blocking(move || {
         let samples = inner
             .engine
             .capture_noise_samples(2.0)
@@ -521,6 +595,7 @@ pub async fn capture_noise_profile(
                     dn.noise_profile = Some(profile);
                     dn.profile_meta = Some(meta);
                     dn.enabled = true;
+                    track.fx.bypass = false;
                     track.fx.denoise_override = Some(dn);
                 }
             } else {
@@ -531,84 +606,96 @@ pub async fn capture_noise_profile(
             save_project(&dir, &p).map_err(|e| e.to_string())?;
             p.clone()
         };
-
-        inner.sync_engine(None);
-        Ok(updated)
+        Ok::<Project, String>(updated)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    // Return the new spectrum & dBFS floor IMMEDIATELY while parallel FFT denoise runs in background!
+    let inner_bg = Arc::clone(&state.0);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inner_bg.sync_engine(None, Some(&app_bg));
+    });
+
+    Ok(project_for_ui(&updated))
 }
 
 #[tauri::command]
 pub async fn clear_noise_profile(
     track_id: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = inner.project_dir.lock().unwrap().clone();
-        let updated = {
-            let mut p = inner.project.lock().unwrap();
-            if let Some(ref tid) = track_id {
-                if let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid) {
-                    if let Some(ref mut dn) = track.fx.denoise_override {
-                        dn.noise_profile = None;
-                        dn.profile_meta = None;
-                    }
+    let updated = {
+        let mut p = inner.project.lock().unwrap();
+        if let Some(ref tid) = track_id {
+            if let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid) {
+                if let Some(ref mut dn) = track.fx.denoise_override {
+                    dn.noise_profile = None;
+                    dn.profile_meta = None;
                 }
-            } else {
-                p.denoise.noise_profile = None;
-                p.denoise.profile_meta = None;
             }
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
-            p.clone()
-        };
+        } else {
+            p.denoise.noise_profile = None;
+            p.denoise.profile_meta = None;
+        }
+        p.clone()
+    };
 
-        inner.sync_engine(None);
-        Ok(updated)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let ui_proj = project_for_ui(&updated);
+    let inner_bg = Arc::clone(&inner);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inner_bg.save_current_project();
+        inner_bg.sync_engine(None, Some(&app_bg));
+    });
+
+    Ok(ui_proj)
 }
 
 #[tauri::command]
 pub async fn add_track(
     name: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = inner.project_dir.lock().unwrap().clone();
-        let updated = {
-            let mut p = inner.project.lock().unwrap();
-            let next_num = p.tracks.len() + 1;
-            let track = Track {
-                id: Uuid::new_v4().to_string(),
-                name: name.unwrap_or_else(|| format!("Violín {next_num}")),
-                gain: 0.85,
-                pan: 0.0,
-                muted: false,
-                solo: false,
-                offset_ms: 0.0,
-                fx: TrackFxConfig::default(),
-                takes: Vec::new(),
-                active_take_id: None,
-            };
-            p.tracks.push(track);
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
-            p.clone()
+    let updated = {
+        let mut p = inner.project.lock().unwrap();
+        let next_num = p.tracks.len() + 1;
+        let track = Track {
+            id: Uuid::new_v4().to_string(),
+            name: name.unwrap_or_else(|| format!("Violín {next_num}")),
+            gain: 0.85,
+            pan: 0.0,
+            muted: false,
+            solo: false,
+            offset_ms: 0.0,
+            fx: TrackFxConfig::default(),
+            takes: Vec::new(),
+            active_take_id: None,
         };
+        p.tracks.push(track);
+        p.clone()
+    };
 
-        inner.sync_engine(None);
-        Ok(updated)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let ui_proj = project_for_ui(&updated);
+    let inner_bg = Arc::clone(&inner);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inner_bg.save_current_project();
+        inner_bg.sync_engine(None, Some(&app_bg));
+    });
+
+    Ok(ui_proj)
 }
 
 #[tauri::command]
 pub async fn delete_track(
     track_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
@@ -630,8 +717,8 @@ pub async fn delete_track(
             p.clone()
         };
 
-        inner.sync_engine(None);
-        Ok(updated)
+        inner.sync_engine(None, Some(&app));
+        Ok(project_for_ui(&updated))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -641,102 +728,108 @@ pub async fn delete_track(
 pub async fn update_track(
     track_id: String,
     patch: TrackPatch,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = inner.project_dir.lock().unwrap().clone();
-        let updated = {
-            let mut p = inner.project.lock().unwrap();
-            let global_dn = p.denoise.clone();
-            let track = p
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
-                .ok_or_else(|| "Pista no encontrada".to_string())?;
+    let updated = {
+        let mut p = inner.project.lock().unwrap();
+        let global_dn = p.denoise.clone();
+        let track = p
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| "Pista no encontrada".to_string())?;
 
-            if let Some(name) = patch.name {
-                track.name = name;
-            }
-            if let Some(gain) = patch.gain {
-                track.gain = gain.clamp(0.0, 2.0);
-            }
-            if let Some(pan) = patch.pan {
-                track.pan = pan.clamp(-1.0, 1.0);
-            }
-            if let Some(muted) = patch.muted {
-                track.muted = muted;
-            }
-            if let Some(solo) = patch.solo {
-                track.solo = solo;
-            }
-            if let Some(offset_ms) = patch.offset_ms {
-                track.offset_ms = offset_ms.clamp(-200.0, 200.0);
-            }
-            if let Some(active_take_id) = patch.active_take_id {
-                track.active_take_id = active_take_id;
-            }
-            if let Some(fx_patch) = patch.fx {
-                if fx_patch.reset_all == Some(true) {
-                    track.fx = TrackFxConfig::default();
-                } else {
-                    if let Some(send) = fx_patch.reverb_send {
-                        track.fx.reverb_send = send.clamp(0.0, 1.5);
-                    }
-                    if let Some(eq) = fx_patch.eq {
-                        track.fx.eq = EqSettings {
-                            enabled: eq.enabled,
-                            low_db: eq.low_db.clamp(-6.0, 6.0),
-                            mid_db: eq.mid_db.clamp(-6.0, 6.0),
-                            high_db: eq.high_db.clamp(-6.0, 6.0),
-                        };
-                    }
-                    if let Some(comp) = fx_patch.compressor {
-                        track.fx.compressor = CompressorSettings {
-                            enabled: comp.enabled,
-                            amount: comp.amount.clamp(0.0, 1.0),
-                            makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
-                        };
-                    }
-                    if let Some(dn_opt) = fx_patch.denoise_override {
-                        match dn_opt {
-                            None => track.fx.denoise_override = None,
-                            Some(dn_patch) => {
-                                let mut dn = track
-                                    .fx
-                                    .denoise_override
-                                    .clone()
-                                    .unwrap_or(global_dn);
-                                if let Some(en) = dn_patch.enabled {
-                                    dn.enabled = en;
-                                }
-                                if let Some(st) = dn_patch.strength {
-                                    dn.strength = st.clamp(0.0, 1.0);
-                                }
-                                if let Some(hp) = dn_patch.high_pass_enabled {
-                                    dn.high_pass_enabled = hp;
-                                }
-                                track.fx.denoise_override = Some(dn);
+        if let Some(name) = patch.name {
+            track.name = name;
+        }
+        if let Some(gain) = patch.gain {
+            track.gain = gain.clamp(0.0, 2.0);
+        }
+        if let Some(pan) = patch.pan {
+            track.pan = pan.clamp(-1.0, 1.0);
+        }
+        if let Some(muted) = patch.muted {
+            track.muted = muted;
+        }
+        if let Some(solo) = patch.solo {
+            track.solo = solo;
+        }
+        if let Some(offset_ms) = patch.offset_ms {
+            track.offset_ms = offset_ms.clamp(-200.0, 200.0);
+        }
+        if let Some(active_take_id) = patch.active_take_id {
+            track.active_take_id = active_take_id;
+        }
+        if let Some(fx_patch) = patch.fx {
+            if fx_patch.reset_all == Some(true) {
+                track.fx = TrackFxConfig::default();
+            } else {
+                if let Some(bypass) = fx_patch.bypass {
+                    track.fx.bypass = bypass;
+                }
+                if let Some(send) = fx_patch.reverb_send {
+                    track.fx.reverb_send = send.clamp(0.0, 1.5);
+                }
+                if let Some(eq) = fx_patch.eq {
+                    track.fx.eq = EqSettings {
+                        enabled: eq.enabled,
+                        low_db: eq.low_db.clamp(-6.0, 6.0),
+                        mid_db: eq.mid_db.clamp(-6.0, 6.0),
+                        high_db: eq.high_db.clamp(-6.0, 6.0),
+                    };
+                }
+                if let Some(comp) = fx_patch.compressor {
+                    track.fx.compressor = CompressorSettings {
+                        enabled: comp.enabled,
+                        amount: comp.amount.clamp(0.0, 1.0),
+                        makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
+                    };
+                }
+                if let Some(dn_opt) = fx_patch.denoise_override {
+                    match dn_opt {
+                        None => track.fx.denoise_override = None,
+                        Some(dn_patch) => {
+                            let mut dn = track
+                                .fx
+                                .denoise_override
+                                .clone()
+                                .unwrap_or(global_dn);
+                            if let Some(en) = dn_patch.enabled {
+                                dn.enabled = en;
                             }
+                            if let Some(st) = dn_patch.strength {
+                                dn.strength = st.clamp(0.0, 1.0);
+                            }
+                            if let Some(hp) = dn_patch.high_pass_enabled {
+                                dn.high_pass_enabled = hp;
+                            }
+                            track.fx.denoise_override = Some(dn);
                         }
                     }
                 }
             }
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
-            p.clone()
-        };
+        }
+        p.clone()
+    };
 
-        inner.sync_engine(None);
-        Ok(updated)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let ui_proj = project_for_ui(&updated);
+    let inner_bg = Arc::clone(&inner);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inner_bg.save_current_project();
+        inner_bg.sync_engine(None, Some(&app_bg));
+    });
+
+    Ok(ui_proj)
 }
 
 #[tauri::command]
 pub async fn delete_take(
     track_id: String,
     take_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
@@ -767,18 +860,18 @@ pub async fn delete_take(
             p.clone()
         };
 
-        inner.sync_engine(None);
-        Ok(updated)
+        inner.sync_engine(None, Some(&app));
+        Ok(project_for_ui(&updated))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn transport_play(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn transport_play(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let inner = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
-        inner.sync_engine(None);
+        inner.sync_engine(None, Some(&app));
         inner.engine.play();
     })
     .await
@@ -787,13 +880,8 @@ pub async fn transport_play(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn transport_stop(state: State<'_, AppState>) -> Result<(), String> {
-    let inner = Arc::clone(&state.0);
-    inner.engine.stop_playback();
-    tauri::async_runtime::spawn_blocking(move || {
-        inner.sync_engine(None);
-    })
-    .await
-    .map_err(|e| e.to_string())
+    state.0.engine.stop_playback();
+    Ok(())
 }
 
 #[tauri::command]
@@ -815,6 +903,7 @@ pub fn metronome_preview_stop(state: State<'_, AppState>) {
 #[tauri::command]
 pub async fn transport_start_record(
     track_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let inner = Arc::clone(&state.0);
@@ -835,7 +924,7 @@ pub async fn transport_start_record(
             )
         };
 
-        inner.sync_engine(Some(&track_id));
+        inner.sync_engine(Some(&track_id), Some(&app));
         inner
             .engine
             .start_recording(track_id, dir, take_number, latency_ms, pre_delay, count_in)
@@ -848,6 +937,7 @@ pub async fn transport_start_record(
 #[tauri::command]
 pub async fn transport_stop_record(
     save: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
@@ -882,11 +972,12 @@ pub async fn transport_stop_record(
     .map_err(|e| e.to_string())??;
 
     let inner_bg = Arc::clone(&state.0);
+    let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.sync_engine(None);
+        inner_bg.sync_engine(None, Some(&app_bg));
     });
 
-    Ok(updated)
+    Ok(project_for_ui(&updated))
 }
 
 #[tauri::command]
@@ -901,6 +992,7 @@ pub fn get_telemetry(state: State<'_, AppState>) -> TelemetrySnapshot {
 
 #[tauri::command]
 pub async fn run_latency_calibration(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CalibrationResult, String> {
     let inner = Arc::clone(&state.0);
@@ -916,7 +1008,7 @@ pub async fn run_latency_calibration(
         );
 
         let _ = inner.engine.resume_streams_after_calibration();
-        inner.sync_engine(None);
+        inner.sync_engine(None, Some(&app));
 
         cal_result.map_err(|e| e.to_string())
     })

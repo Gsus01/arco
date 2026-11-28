@@ -1,11 +1,12 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronRight, Power } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, Power } from "lucide-react";
 
 interface FxModuleCardProps {
   title: string;
   enabled: boolean;
   onToggleEnabled?: () => void;
   badge?: string | null;
+  loading?: boolean;
   defaultOpen?: boolean;
   bypassed?: boolean;
   children: React.ReactNode;
@@ -16,6 +17,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
   enabled,
   onToggleEnabled,
   badge,
+  loading = false,
   defaultOpen = true,
   bypassed = false,
   children,
@@ -38,7 +40,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
                 e.stopPropagation();
                 onToggleEnabled();
               }}
-              title={enabled ? "Desactivar módulo" : "Activar módulo"}
+              title={enabled ? "Desactivar efecto" : "Activar efecto"}
             >
               <Power size={11} />
             </button>
@@ -46,7 +48,14 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
             <span className={`fx-led-dot ${enabled ? "on" : ""}`} />
           )}
           <span className="fx-card-title">{title}</span>
-          {badge && <span className="fx-card-badge">{badge}</span>}
+          {loading ? (
+            <span className="fx-card-badge loading">
+              <Loader2 size={10} className="spin" />
+              <span>Procesando...</span>
+            </span>
+          ) : (
+            badge && <span className="fx-card-badge">{badge}</span>
+          )}
         </div>
         <span className="fx-card-chevron">
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
