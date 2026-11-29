@@ -3,7 +3,9 @@ pub mod library;
 pub mod model;
 pub mod storage;
 
-pub use export::{export_mixdown, export_mixdown_with_progress, render_mixdown_buffers};
+pub use export::{
+    export_mixdown, export_mixdown_with_progress, export_single_track_wav, render_mixdown_buffers,
+};
 pub use library::{ProjectEntry, file_slug, library_project_dir, list_projects, new_project_dir};
 pub use model::{
     ExportSummary, PROJECT_SAMPLE_RATE, Project, Take, Track, WAVEFORM_BUCKETS, clamp_compressor,

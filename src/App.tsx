@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
+import { CameraPreviewPip } from "./components/CameraPreviewPip";
 import { ExportModal } from "./components/ExportModal";
 import { FxInspector } from "./components/fx/FxInspector";
 import { ProjectManagerModal } from "./components/ProjectManagerModal";
@@ -9,6 +10,7 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
 import { TopBar, type OpenPopover } from "./components/TopBar";
 import { TrackList } from "./components/TrackList";
+import { useCamera } from "./hooks/useCamera";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import { useTelemetry } from "./hooks/useTelemetry";
@@ -87,13 +89,30 @@ export default function App() {
     }
   }, []);
 
+  const flashStatusProxyRef = useRef<(msg: string) => void>(() => {});
+  const camera = useCamera(
+    useCallback((msg: string) => {
+      flashStatusProxyRef.current(msg);
+    }, [])
+  );
+
   const ws = useWorkspace({
     telemetryRef,
     lastLiveRecRef,
     onBeforeRecordStart: closePopovers,
+    onStartVideoRecord: camera.beginRecordingSession,
+    onFinishVideoRecord: camera.finishRecordingSession,
+    onDiscardVideoRecord: camera.discardRecordingSession,
     onProjectReset: handleProjectReset,
     onTrackDeleted: handleTrackDeleted,
   });
+  flashStatusProxyRef.current = ws.flashStatus;
+
+  useEffect(() => {
+    if (telemetry.mode === "recording") {
+      camera.noteAudioRecordingTick(telemetry.recordingDurationSecs);
+    }
+  }, [telemetry.mode, telemetry.recordingDurationSecs, camera]);
 
   const viewport = useTimelineViewport({
     project: ws.project,
@@ -237,6 +256,7 @@ export default function App() {
         onTapTempo={ws.tapTempo}
         onRefreshDevices={ws.refreshDevices}
         onAudioConfigChange={ws.changeAudioConfig}
+        camera={camera}
       />
 
       <div className="workspace-body">
@@ -280,6 +300,11 @@ export default function App() {
               onDiscard={ws.discardRecord}
             />
           )}
+
+          <CameraPreviewPip
+            camera={camera}
+            isRecordingSession={isRecordingSession}
+          />
         </div>
 
         {fxTarget !== null && (

@@ -12,6 +12,8 @@ export interface PlatformCapabilities {
   readonly canShareFiles: boolean;
   /** RECORD_AUDIO must be granted at runtime before capturing. */
   readonly needsMicPermission: boolean;
+  /** CAMERA must be granted at runtime before opening the camera preview. */
+  readonly needsCameraPermission: boolean;
   readonly hasKeyboardShortcuts: boolean;
   /** Ctrl +/− interface zoom. */
   readonly canScaleUi: boolean;
@@ -40,6 +42,7 @@ export function detectPlatformCapabilities(
     canRevealInExplorer: isTauri && !isMobile,
     canShareFiles: isMobile,
     needsMicPermission: isMobile,
+    needsCameraPermission: isMobile,
     hasKeyboardShortcuts: !isMobile,
     canScaleUi: !isMobile,
     hasRawInputToggle: !isMobile,

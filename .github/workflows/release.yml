@@ -15,15 +15,19 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
+            target: x86_64-pc-windows-msvc
             args: --target x86_64-pc-windows-msvc
             label: Windows-x64
           - platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
             args: --target aarch64-pc-windows-msvc
             label: Windows-ARM64
           - platform: macos-latest
+            target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
             label: macOS-AppleSilicon
           - platform: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
             args: ""
             label: Linux-x64
 
@@ -47,12 +51,15 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Fetch FFmpeg sidecar
+        run: node scripts/fetch-ffmpeg.mjs --target ${{ matrix.target }}
+
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.sidecar.conf.json
           tagName: v__VERSION__
           releaseName: "Arco v__VERSION__"
           releaseBody: "Instaladores para Windows (x64 y ARM64), macOS (Apple Silicon), Linux (x64) y Android."

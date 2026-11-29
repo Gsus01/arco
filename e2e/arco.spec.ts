@@ -191,4 +191,67 @@ test.describe("Core DAW interactions", () => {
     await page.getByTestId("calibration-apply-btn").click();
     await expect(calModal).toBeHidden();
   });
+
+  test("camera toggle shows live preview, records video take, and exports collage & individual MP4s", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=multitrack");
+
+    // Toggle camera ON -> live PiP preview appears
+    const camBtn = page.getByTestId("camera-toggle-btn");
+    await camBtn.click();
+    await expect(camBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("camera-preview")).toBeVisible();
+
+    // Open camera popover, switch device & toggle mirror
+    await page.getByTestId("camera-menu-btn").click();
+    await expect(page.getByTestId("camera-popover")).toBeVisible();
+    await page.getByTestId("camera-device-select").selectOption("mock-cam-back");
+    await page.getByTestId("camera-mirror-switch").click();
+
+    // Switch Track 1 to Take 1 (audio-only) -> 3 video tracks; switch back to Take 2 -> 4 video tracks
+    const track1Select = page
+      .getByTestId("track-row")
+      .first()
+      .getByTestId("track-take-select");
+    await track1Select.selectOption("take-1-1");
+    await expect(
+      page.getByTestId("track-row").first().getByTestId("track-video-badge")
+    ).toHaveCount(0);
+    await track1Select.selectOption("take-1-2");
+    await expect(
+      page.getByTestId("track-row").first().getByTestId("track-video-badge")
+    ).toBeVisible();
+
+    // Open Export Modal -> Montaje MP4 tab
+    await page.getByTestId("btn-export").click();
+    const exportModal = page.getByTestId("export-modal");
+    await exportModal.getByTestId("export-tab-collage").click();
+
+    await expect(exportModal.getByTestId("video-collage-preview")).toBeVisible();
+    await expect(exportModal.getByTestId("collage-preview-cell")).toHaveCount(4);
+
+    // Switch aspect ratio, layout preset, reorder tracks, enable burned labels
+    await exportModal.getByTestId("aspect-ratio-16:9").click();
+    await expect(exportModal.getByTestId("video-collage-preview")).toHaveAttribute(
+      "data-aspect-ratio",
+      "16:9"
+    );
+    await exportModal.getByTestId("layout-preset-verticalStack").click();
+    await exportModal.getByTestId("collage-move-down").first().click();
+    await expect(exportModal.getByTestId("collage-burned-label")).toHaveCount(0);
+    await exportModal.getByTestId("collage-labels-switch").click();
+    await expect(exportModal.getByTestId("collage-burned-label")).toHaveCount(4);
+
+    // Render mock collage MP4
+    await exportModal.getByTestId("export-video-collage-btn").click();
+    await expect(exportModal.getByTestId("export-done-card")).toContainText("1920×1080");
+
+    // Switch to Pistas individuales tab and export 4 MP4s + master WAV
+    await exportModal.getByTestId("export-tab-individual").click();
+    await expect(exportModal.getByTestId("individual-video-count")).toHaveText("4 clips MP4");
+    await exportModal.getByTestId("individual-audio-silent").click();
+    await exportModal.getByTestId("export-video-individual-btn").click();
+    await expect(exportModal.getByTestId("export-done-card")).toContainText("5 archivos sincronizados");
+  });
 });

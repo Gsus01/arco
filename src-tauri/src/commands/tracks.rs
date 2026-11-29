@@ -8,6 +8,7 @@ use crate::commands::TrackPatch;
 use crate::error::{AppError, AppResult, lock_mutex};
 use crate::project::{Project, Track, clamp_compressor, clamp_eq, clamp_reverb, takes_dir};
 use crate::state::{AppState, ensure_custom_track_fx, project_for_ui};
+use crate::video::is_safe_take_file_name;
 
 #[tauri::command]
 pub fn set_selected_track(track_id: Option<String>, state: State<'_, AppState>) {
@@ -67,6 +68,11 @@ pub async fn delete_track(
                 for take in removed.takes {
                     inner.evict_take_cache(&take.id);
                     let _ = fs::remove_file(takes_dir(&dir).join(&take.file_name));
+                    if let Some(ref vname) = take.video_file_name
+                        && is_safe_take_file_name(vname)
+                    {
+                        let _ = fs::remove_file(takes_dir(&dir).join(vname));
+                    }
                 }
             }
             inner.save_locked_project(&dir, &p)?;
@@ -209,6 +215,11 @@ pub async fn delete_take(
                 let removed = track.takes.remove(pos);
                 inner.evict_take_cache(&removed.id);
                 let _ = fs::remove_file(takes_dir(&dir).join(&removed.file_name));
+                if let Some(ref vname) = removed.video_file_name
+                    && is_safe_take_file_name(vname)
+                {
+                    let _ = fs::remove_file(takes_dir(&dir).join(vname));
+                }
                 if track.active_take_id.as_deref() == Some(take_id.as_str()) {
                     track.active_take_id = track.takes.last().map(|t| t.id.clone());
                 }

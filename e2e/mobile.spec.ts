@@ -125,4 +125,30 @@ test.describe("Mobile / tablet touch layout", () => {
     await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/");
     await expect(modal.getByRole("button", { name: "Mostrar archivo" })).toHaveCount(0);
   });
+
+  test("supports camera preview and MP4 video exports on mobile without overflow", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=multitrack");
+    await page.getByTestId("camera-toggle-btn").click();
+    await expect(page.getByTestId("camera-preview")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+
+    await page.getByTestId("btn-export").click();
+    const modal = page.getByTestId("export-modal");
+    await modal.getByTestId("export-tab-collage").click();
+    await expect(modal.getByTestId("video-collage-preview")).toBeVisible();
+    await modal.getByTestId("export-video-collage-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("cache/exports");
+    await modal.getByTestId("export-save-downloads-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/");
+    await expect(modal.getByTestId("export-share-btn")).toBeVisible();
+
+    await modal.getByTestId("export-tab-individual").click();
+    await modal.getByTestId("export-video-individual-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("5 archivos sincronizados");
+    await modal.getByTestId("export-save-downloads-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/cuarteto_en_re_menor/");
+    await expectNoHorizontalOverflow(page);
+  });
 });

@@ -186,6 +186,60 @@ describe("mockBackend project library (mobile project manager)", () => {
       // No save dialog on Android: a null path exports into the app cache for sharing.
       const summary = await backend.exportProjectWav(null, true);
       expect(summary.outputPath).toMatch(/cache\/exports\/Dúo_Bach\.wav$/);
+
+      const collage = await backend.exportVideoCollage(null, {
+        aspectRatio: "9:16",
+        layout: "grid",
+        trackOrder: [],
+        borderWidth: 6,
+        borderColor: "#111215",
+        showLabels: false,
+        normalizeAudio: true,
+        fps: 30,
+      });
+      expect(collage.width).toBe(1080);
+      expect(collage.height).toBe(1920);
+      expect(collage.tracksIncluded).toBe(4);
+      expect(collage.outputPath).toMatch(/cache\/exports\/Dúo_Bach_video\.mp4$/);
+
+      const individual = await backend.exportVideoIndividual(null, {
+        audioMode: "trackAudio",
+        includeMasterWav: true,
+        normalizeAudio: true,
+        fps: 30,
+      });
+      expect(individual.tracksIncluded).toBe(4);
+      expect(individual.outputFiles).toHaveLength(5);
+      expect(individual.outputFiles[4]).toMatch(/_master\.wav$/);
+      expect(
+        await backend.saveToDownloads(individual.outputFiles[0], "Duo_Bach")
+      ).toMatch(/^Descargas\/Arco\/Duo_Bach\//);
+    } finally {
+      backend.dispose();
+    }
+  });
+
+  it("attaches video capture metadata 1:1 to a recorded take", async () => {
+    const backend = createMockBackend("empty");
+    try {
+      await backend.updateProjectSettings({ preDelaySecs: 0, countInBars: 0 });
+      const capId = await backend.beginVideoCapture("mp4");
+      await backend.startRecord("track-1");
+      const saved = await backend.stopRecord(true);
+      const takeId = saved.tracks[0].activeTakeId!;
+      const withVideo = await backend.finishVideoCapture({
+        captureId: capId,
+        trackId: "track-1",
+        takeId,
+        videoStartOffsetMs: 320.5,
+        width: 1280,
+        height: 720,
+        mirrored: true,
+      });
+      const take = withVideo.tracks[0].takes.find((t) => t.id === takeId)!;
+      expect(take.videoFileName).toMatch(/^take_video_.*\.mp4$/);
+      expect(take.videoStartOffsetMs).toBe(320.5);
+      expect(take.videoMirrored).toBe(true);
     } finally {
       backend.dispose();
     }

@@ -5,6 +5,7 @@ pub mod mobile;
 pub mod project;
 pub mod tracks;
 pub mod transport;
+pub mod video;
 
 use serde::Deserialize;
 

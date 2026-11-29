@@ -14,8 +14,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Video,
+  VideoOff,
 } from "lucide-react";
 import { api, platformCapabilities, type ProjectSettingsPatch } from "../api";
+import type { CameraController } from "../hooks/useCamera";
 import type {
   AudioConfig,
   AudioDeviceList,
@@ -24,10 +27,11 @@ import type {
 } from "../types";
 import { formatTime } from "../utils/format";
 import { AudioSettingsPopover } from "./AudioSettingsPopover";
+import { CameraPopover } from "./CameraPopover";
 import { projectHasGlobalFx } from "./fx/fxHelpers";
 import { MetronomePopover } from "./MetronomePopover";
 
-export type OpenPopover = "metronome" | "audio" | null;
+export type OpenPopover = "metronome" | "audio" | "camera" | null;
 
 function MetronomeIcon({ size = 15 }: { size?: number }) {
   return (
@@ -79,6 +83,7 @@ interface TopBarProps {
   onTapTempo: () => void;
   onRefreshDevices: () => void;
   onAudioConfigChange: (config: AudioConfig) => void;
+  camera: CameraController;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -111,9 +116,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTapTempo,
   onRefreshDevices,
   onAudioConfigChange,
+  camera,
 }) => {
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
   const audioAnchorRef = useRef<HTMLDivElement | null>(null);
+  const cameraAnchorRef = useRef<HTMLDivElement | null>(null);
   const lcdBpmRef = useRef<HTMLDivElement | null>(null);
 
   const bpmRef = useRef(project.bpm);
@@ -137,6 +144,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         openPopover === "audio" &&
         audioAnchorRef.current &&
         !audioAnchorRef.current.contains(target)
+      ) {
+        setOpenPopover(null);
+      }
+      if (
+        openPopover === "camera" &&
+        cameraAnchorRef.current &&
+        !cameraAnchorRef.current.contains(target)
       ) {
         setOpenPopover(null);
       }
@@ -429,8 +443,58 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Global FX Toggle + Mic VU & Audio + Shortcuts */}
+      {/* Right: Camera + Global FX Toggle + Mic VU & Audio + Shortcuts */}
       <div className="cb-right">
+        <div className="popover-anchor" ref={cameraAnchorRef}>
+          <div className="segmented-group camera-split">
+            <button
+              type="button"
+              className={`seg-btn camera-seg ${camera.enabled ? "active" : ""} ${
+                camera.enabled && isRecordingSession ? "recording" : ""
+              }`}
+              data-testid="camera-toggle-btn"
+              disabled={isRecordingSession}
+              onClick={() => void camera.toggleEnabled()}
+              aria-label="Cámara de vídeo"
+              aria-pressed={camera.enabled}
+              title={
+                camera.enabled
+                  ? "Cámara activada (clic para desactivar)"
+                  : "Activar cámara de vídeo"
+              }
+            >
+              {camera.enabled ? <Video size={14} /> : <VideoOff size={14} />}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn metro-caret ${
+                openPopover === "camera" ? "open" : ""
+              }`}
+              data-testid="camera-menu-btn"
+              onClick={() => {
+                if (openPopover === "camera") {
+                  setOpenPopover(null);
+                } else {
+                  closePopovers();
+                  setOpenPopover("camera");
+                }
+              }}
+              aria-label="Ajustes de cámara"
+              aria-expanded={openPopover === "camera"}
+              title="Ajustes de cámara"
+            >
+              <ChevronDown size={13} />
+            </button>
+          </div>
+
+          {openPopover === "camera" && (
+            <CameraPopover
+              camera={camera}
+              isRecordingSession={isRecordingSession}
+            />
+          )}
+        </div>
+
         <button
           className={`fx-trigger-btn ${topFxClass} ${globalFxOpen ? "open" : ""}`}
           data-testid="global-fx-btn"

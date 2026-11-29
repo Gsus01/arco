@@ -12,6 +12,7 @@ describe("detectPlatformCapabilities", () => {
       canRevealInExplorer: false,
       canShareFiles: true,
       needsMicPermission: true,
+      needsCameraPermission: true,
       hasKeyboardShortcuts: false,
       canScaleUi: false,
       hasRawInputToggle: false,
