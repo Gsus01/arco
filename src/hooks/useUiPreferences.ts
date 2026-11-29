@@ -8,8 +8,14 @@ import {
   readStringPref,
   writePref,
 } from "../platform/storage";
+import { VIDEO_ASPECT_RATIOS } from "../utils/videoLayout";
 
 const FX_MODES = ["floating", "docked", "sheet"] as const;
+const VIDEO_LAYOUT_PRESETS = [
+  "auto", "single", "grid", "verticalStack", "horizontalSplit", "featuredTop",
+] as const;
+
+export type CollagePreferences = ReturnType<typeof useUiPreferences>["collage"];
 
 function defaultFloatRect(scale: number): FxFloatRect {
   const vw = Math.max(800, window.innerWidth / scale);
@@ -65,6 +71,22 @@ export function useUiPreferences() {
   const [trackHeight, setTrackHeight] = useState<number>(() =>
     readNumberPref("arco.trackHeight", 98, 72, 156)
   );
+  const [aspectRatio, setAspectRatio] = useState(() =>
+    readStringPref("arco.collage.aspectRatio", VIDEO_ASPECT_RATIOS, "9:16")
+  );
+  const [layoutPreset, setLayoutPreset] = useState(() =>
+    readStringPref("arco.collage.layoutPreset", VIDEO_LAYOUT_PRESETS, "auto")
+  );
+  const [framingGuideEnabled, setFramingGuideEnabled] = useState(() =>
+    readStringPref("arco.camera.framingGuideEnabled", ["0", "1"], "0") === "1"
+  );
+  const [borderWidth, setBorderWidth] = useState(6);
+
+  useEffect(() => {
+    writePref("arco.collage.aspectRatio", aspectRatio);
+    writePref("arco.collage.layoutPreset", layoutPreset);
+    writePref("arco.camera.framingGuideEnabled", framingGuideEnabled ? "1" : "0");
+  }, [aspectRatio, layoutPreset, framingGuideEnabled]);
 
   useEffect(() => {
     writePref("arco.fxMode", fxPanelMode);
@@ -121,5 +143,15 @@ export function useUiPreferences() {
     uiScale,
     setUiScale,
     adjustUiScale,
+    collage: {
+      aspectRatio,
+      setAspectRatio,
+      layoutPreset,
+      setLayoutPreset,
+      borderWidth,
+      setBorderWidth,
+      framingGuideEnabled,
+      setFramingGuideEnabled,
+    },
   };
 }

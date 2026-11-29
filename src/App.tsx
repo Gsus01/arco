@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
 import { CameraPreviewPip } from "./components/CameraPreviewPip";
@@ -20,6 +20,7 @@ import { useWorkspace } from "./hooks/useWorkspace";
 import { getInitialScenarioFxUi } from "./mockBackend";
 import { platformCapabilities } from "./platform/capabilities";
 import { TRACK_COLORS } from "./utils/format";
+import { computeVideoLayout } from "./utils/videoLayout";
 
 type FxTarget = "global" | string | null;
 
@@ -107,6 +108,16 @@ export default function App() {
     onTrackDeleted: handleTrackDeleted,
   });
   flashStatusProxyRef.current = ws.flashStatus;
+
+  const { aspectRatio, layoutPreset, borderWidth, framingGuideEnabled } = prefs.collage;
+  const trackCount = ws.project?.tracks.length ?? 0;
+  const showFramingGuide = framingGuideEnabled && camera.enabled && camera.showPreview;
+  const framingCells = useMemo(
+    () => showFramingGuide
+      ? computeVideoLayout(Math.max(1, trackCount), aspectRatio, layoutPreset, borderWidth).cells
+      : null,
+    [showFramingGuide, trackCount, aspectRatio, layoutPreset, borderWidth]
+  );
 
   useEffect(() => {
     if (telemetry.mode === "recording") {
@@ -211,6 +222,9 @@ export default function App() {
   }
 
   const project = ws.project;
+  const framingCell = framingCells?.[
+    Math.max(0, project.tracks.findIndex((track) => track.id === ws.selectedTrackId))
+  ];
   const targetIdx =
     fxTarget === null || fxTarget === "global"
       ? -1
@@ -258,6 +272,7 @@ export default function App() {
         onRefreshDevices={ws.refreshDevices}
         onAudioConfigChange={ws.changeAudioConfig}
         camera={camera}
+        collage={prefs.collage}
       />
 
       <div className="workspace-body">
@@ -304,6 +319,7 @@ export default function App() {
 
           <CameraPreviewPip
             camera={camera}
+            framingAspect={framingCell ? framingCell.width / framingCell.height : null}
             isRecordingSession={isRecordingSession}
             uiScale={prefs.uiScale}
           />
@@ -359,7 +375,9 @@ export default function App() {
         />
       )}
 
-      {showExport && <ExportModal project={project} onClose={handleCloseExport} />}
+      {showExport && (
+        <ExportModal project={project} collage={prefs.collage} onClose={handleCloseExport} />
+      )}
 
       {showShortcuts && <ShortcutsModal onClose={handleCloseShortcuts} />}
 

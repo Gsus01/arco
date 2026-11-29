@@ -262,6 +262,15 @@ test.describe("Core DAW interactions", () => {
     await expect(page.getByTestId("camera-popover")).toBeVisible();
     await page.getByTestId("camera-device-select").selectOption("mock-cam-back");
     await page.getByTestId("camera-mirror-switch").click();
+    const framingGuide = page.getByRole("switch", { name: "Guía de encuadre" });
+    const framingMask = page.getByTestId("camera-framing-mask");
+    await expect(framingGuide).not.toBeChecked();
+    await expect(framingMask).toHaveCount(0);
+    await framingGuide.click();
+    await page.getByLabel("Formato").selectOption("4:5");
+    await page.getByLabel("Disposición").selectOption("horizontalSplit");
+    await expect(framingMask).toBeVisible();
+    await expect(framingMask).toHaveCSS("pointer-events", "none");
 
     // Switch Track 1 to Take 1 (audio-only) -> 3 video tracks; switch back to Take 2 -> 4 video tracks
     const track1Select = page
@@ -284,6 +293,8 @@ test.describe("Core DAW interactions", () => {
 
     await expect(exportModal.getByTestId("video-collage-preview")).toBeVisible();
     await expect(exportModal.getByTestId("collage-preview-cell")).toHaveCount(4);
+    await expect(exportModal.getByTestId("video-collage-preview")).toHaveAttribute("data-aspect-ratio", "4:5");
+    await expect(exportModal.getByTestId("layout-preset-horizontalSplit")).toHaveClass(/\bactive\b/);
 
     // Switch aspect ratio, layout preset, reorder tracks, enable burned labels
     await exportModal.getByTestId("aspect-ratio-16:9").click();
@@ -307,5 +318,13 @@ test.describe("Core DAW interactions", () => {
     await exportModal.getByTestId("individual-audio-silent").click();
     await exportModal.getByTestId("export-video-individual-btn").click();
     await expect(exportModal.getByTestId("export-done-card")).toContainText("5 archivos sincronizados");
+
+    await page.reload();
+    await camBtn.click();
+    await page.getByTestId("camera-menu-btn").click();
+    await expect(framingGuide).toBeChecked();
+    await expect(framingMask).toBeVisible();
+    await expect(page.getByLabel("Formato")).toHaveValue("16:9");
+    await expect(page.getByLabel("Disposición")).toHaveValue("verticalStack");
   });
 });

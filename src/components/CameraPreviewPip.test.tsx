@@ -62,6 +62,35 @@ it("reattaches and plays the same stream after minimizing and restoring", () => 
   expect(play).toHaveBeenCalledTimes(2);
 });
 
+it("draws the framing mask only when enabled and updates it from the live video dimensions", () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const liveCamera = { ...camera, stream: {} as MediaStream };
+  const { container, rerender } = render(
+    <CameraPreviewPip camera={liveCamera} isRecordingSession={false} uiScale={1} />
+  );
+  expect(screen.queryByTestId("camera-framing-mask")).not.toBeInTheDocument();
+
+  const video = container.querySelector("video")!;
+  rerender(
+    <CameraPreviewPip camera={liveCamera} isRecordingSession={false} uiScale={1} framingAspect={1} />
+  );
+  const mask = screen.getByTestId("camera-framing-mask");
+  expect(mask).toHaveStyle({ width: "56.25%", height: "100%", left: "21.875%", top: "0%" });
+
+  const width = vi.spyOn(video, "videoWidth", "get").mockReturnValue(640);
+  vi.spyOn(video, "videoHeight", "get").mockReturnValue(480);
+  fireEvent.loadedMetadata(video);
+  expect(mask).toHaveStyle({ width: "75%", height: "100%", left: "12.5%", top: "0%" });
+
+  width.mockReturnValue(480);
+  fireEvent(video, new Event("resize"));
+  expect(mask).toHaveStyle({ width: "100%", height: "100%", left: "0%", top: "0%" });
+
+  rerender(<CameraPreviewPip camera={liveCamera} isRecordingSession={false} uiScale={1} />);
+  expect(mask).not.toBeInTheDocument();
+  expect(container.querySelector("video")).toBe(video);
+});
+
 it("resizes at the UI scale, clamps to the stage, and saves only on release", () => {
   const stage = document.createElement("div");
   stage.className = "workspace-stage";

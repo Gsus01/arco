@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api, platformCapabilities, type ProjectSettingsPatch } from "../api";
 import type { CameraController } from "../hooks/useCamera";
+import type { CollagePreferences } from "../hooks/useUiPreferences";
 import type {
   AudioConfig,
   AudioDeviceList,
@@ -85,6 +86,7 @@ interface TopBarProps {
   onRefreshDevices: () => void;
   onAudioConfigChange: (config: AudioConfig) => void;
   camera: CameraController;
+  collage: CollagePreferences;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -119,6 +121,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRefreshDevices,
   onAudioConfigChange,
   camera,
+  collage,
 }) => {
   const metroAnchorRef = useRef<HTMLDivElement | null>(null);
   const audioAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -498,6 +501,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           {openPopover === "camera" && (
             <CameraPopover
               camera={camera}
+              collage={collage}
+              trackCount={project.tracks.length}
               isRecordingSession={isRecordingSession}
             />
           )}

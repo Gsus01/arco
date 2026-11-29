@@ -1,5 +1,7 @@
 import type { VideoAspectRatio, VideoLayoutPreset } from "../types";
 
+export const VIDEO_ASPECT_RATIOS = ["9:16", "16:9", "1:1", "4:5"] as const;
+
 export interface CanvasSize {
   width: number;
   height: number;
@@ -15,6 +17,18 @@ export interface CellRect {
 export interface LayoutPresetOption {
   value: VideoLayoutPreset;
   label: string;
+}
+
+/** Center cover-crop, expressed as percentages of the uncropped video. */
+export function computeSafeFrame(sourceAspect: number, cellAspect: number) {
+  const widthPct = 100 * Math.min(1, cellAspect / sourceAspect);
+  const heightPct = 100 * Math.min(1, sourceAspect / cellAspect);
+  return {
+    widthPct,
+    heightPct,
+    leftPct: (100 - widthPct) / 2,
+    topPct: (100 - heightPct) / 2,
+  };
 }
 
 export function getCanvasSize(ratio: VideoAspectRatio): CanvasSize {

@@ -132,6 +132,10 @@ test.describe("Mobile / tablet touch layout", () => {
     await page.goto("/?scenario=multitrack");
     await page.getByTestId("camera-toggle-btn").click();
     await expect(page.getByTestId("camera-preview")).toBeVisible();
+    await page.getByTestId("camera-menu-btn").click();
+    await page.getByRole("switch", { name: "Guía de encuadre" }).tap();
+    await page.getByLabel("Formato").selectOption("4:5");
+    await expect(page.getByTestId("camera-framing-mask")).toBeVisible();
     await expectNoHorizontalOverflow(page);
 
     await page.getByTestId("btn-export").click();

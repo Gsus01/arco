@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Minimize2, Video } from "lucide-react";
 import type { CameraController } from "../hooks/useCamera";
 import { readNumberPref, writePref } from "../platform/storage";
+import { computeSafeFrame } from "../utils/videoLayout";
 
 const WIDTH_PREF = "arco.cameraPipWidth";
 const MIN_WIDTH = 140;
@@ -10,12 +11,13 @@ const HEIGHT_PER_WIDTH = 9 / 16;
 
 interface CameraPreviewPipProps {
   camera: CameraController;
+  framingAspect?: number | null;
   isRecordingSession: boolean;
   uiScale: number;
 }
 
 export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
-  ({ camera, isRecordingSession, uiScale }) => {
+  ({ camera, framingAspect, isRecordingSession, uiScale }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const cardRef = useRef<HTMLDivElement | null>(null);
     const dragRef = useRef<{
@@ -30,6 +32,7 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
     );
     const [dragWidth, setDragWidth] = useState<number | null>(null);
     const [bounds, setBounds] = useState({ maxWidth: MAX_WIDTH, defaultWidth: 220 });
+    const [videoSize, setVideoSize] = useState<{ stream: MediaStream; aspect: number } | null>(null);
     const visible = camera.enabled && camera.showPreview;
 
     useLayoutEffect(() => {
@@ -72,11 +75,24 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
     useEffect(() => {
       const el = videoRef.current;
       if (!el) return;
-      el.srcObject = camera.stream;
-      if (camera.stream) {
+      const stream = camera.stream;
+      const updateVideoSize = () => {
+        if (stream && el.videoWidth > 0 && el.videoHeight > 0) {
+          const aspect = el.videoWidth / el.videoHeight;
+          setVideoSize((prev) => prev?.stream === stream && prev.aspect === aspect
+            ? prev
+            : { stream, aspect });
+        }
+      };
+      el.addEventListener("loadedmetadata", updateVideoSize);
+      el.addEventListener("resize", updateVideoSize);
+      el.srcObject = stream;
+      if (stream) {
         void el.play().catch(() => {});
       }
       return () => {
+        el.removeEventListener("loadedmetadata", updateVideoSize);
+        el.removeEventListener("resize", updateVideoSize);
         el.srcObject = null;
       };
     }, [camera.stream, visible]);
@@ -144,6 +160,8 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
 
     const activeCameraLabel =
       camera.cameras.find((c) => c.id === camera.selectedCameraId)?.label ?? "Cámara";
+    const sourceAspect = videoSize?.stream === camera.stream ? videoSize.aspect : 1 / HEIGHT_PER_WIDTH;
+    const safeFrame = framingAspect ? computeSafeFrame(sourceAspect, framingAspect) : null;
 
     return (
       <div
@@ -153,7 +171,7 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
         aria-label="Vista previa de cámara"
         style={{ width: customWidth ? width : undefined, maxWidth }}
       >
-        <div className="camera-pip-viewport">
+        <div className={`camera-pip-viewport${safeFrame ? " framed" : ""}`}>
           {camera.stream ? (
             <video
               ref={videoRef}
@@ -170,6 +188,28 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
               <div className="camera-pip-grid-guide" />
               <Video size={22} className="camera-pip-mock-icon" />
               <span className="camera-pip-mock-label">{activeCameraLabel}</span>
+            </div>
+          )}
+
+          {safeFrame && (
+            <div
+              className="camera-framing-source"
+              aria-hidden="true"
+              style={{
+                width: `min(100%, ${100 * sourceAspect}cqh)`,
+                height: `min(100%, ${100 / sourceAspect}cqw)`,
+              }}
+            >
+              <div
+                className="camera-framing-mask"
+                data-testid="camera-framing-mask"
+                style={{
+                  width: `${safeFrame.widthPct}%`,
+                  height: `${safeFrame.heightPct}%`,
+                  left: `${safeFrame.leftPct}%`,
+                  top: `${safeFrame.topPct}%`,
+                }}
+              />
             </div>
           )}
 

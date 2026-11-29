@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api, platformCapabilities } from "../api";
+import type { CollagePreferences } from "../hooks/useUiPreferences";
 import type {
   ExportProgressEvent,
   ExportSummary,
@@ -19,12 +20,12 @@ import type {
   Project,
   VideoAspectRatio,
   VideoExportSummary,
-  VideoLayoutPreset,
 } from "../types";
 import { TRACK_COLORS } from "../utils/format";
 import {
   getAvailablePresetsForCount,
   resolveVideoPreset,
+  VIDEO_ASPECT_RATIOS,
 } from "../utils/videoLayout";
 import {
   VideoCollagePreview,
@@ -35,15 +36,16 @@ type ExportTab = "audio" | "collage" | "individual";
 
 interface ExportModalProps {
   project: Project;
+  collage: CollagePreferences;
   onClose: () => void;
 }
 
-const ASPECT_OPTIONS: Array<{ value: VideoAspectRatio; label: string; hint: string }> = [
-  { value: "9:16", label: "9:16", hint: "Reels / Stories" },
-  { value: "16:9", label: "16:9", hint: "YouTube" },
-  { value: "1:1", label: "1:1", hint: "Cuadrado" },
-  { value: "4:5", label: "4:5", hint: "Feed IG" },
-];
+const ASPECT_HINTS: Record<VideoAspectRatio, string> = {
+  "9:16": "Reels / Stories",
+  "16:9": "YouTube",
+  "1:1": "Cuadrado",
+  "4:5": "Feed IG",
+};
 
 const BORDER_SWATCHES = [
   { color: "#111215", label: "Carbón" },
@@ -56,7 +58,7 @@ function slugifyName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "") || "proyecto";
 }
 
-export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) => {
+export const ExportModal: React.FC<ExportModalProps> = ({ project, collage, onClose }) => {
   const [tab, setTab] = useState<ExportTab>("audio");
   const [normalize, setNormalize] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -70,10 +72,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
   const [savedNote, setSavedNote] = useState<string | null>(null);
 
   // Video collage settings
-  const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>("9:16");
-  const [layoutPreset, setLayoutPreset] = useState<VideoLayoutPreset>("auto");
+  const { aspectRatio, setAspectRatio, layoutPreset, setLayoutPreset, borderWidth, setBorderWidth } = collage;
   const [trackOrder, setTrackOrder] = useState<string[]>([]);
-  const [borderWidth, setBorderWidth] = useState(6);
   const [borderColor, setBorderColor] = useState("#111215");
   const [showLabels, setShowLabels] = useState(false);
 
@@ -418,19 +418,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
                 <div className="export-control-group">
                   <span className="export-control-label">Formato</span>
                   <div className="export-pill-row">
-                    {ASPECT_OPTIONS.map((opt) => (
+                    {VIDEO_ASPECT_RATIOS.map((ratio) => (
                       <button
-                        key={opt.value}
+                        key={ratio}
                         type="button"
                         className={`export-choice-pill ${
-                          aspectRatio === opt.value ? "active" : ""
+                          aspectRatio === ratio ? "active" : ""
                         }`}
-                        data-testid={`aspect-ratio-${opt.value}`}
+                        data-testid={`aspect-ratio-${ratio}`}
                         disabled={exporting}
-                        onClick={() => setAspectRatio(opt.value)}
+                        onClick={() => setAspectRatio(ratio)}
                       >
-                        <span className="choice-main">{opt.label}</span>
-                        <span className="choice-sub">{opt.hint}</span>
+                        <span className="choice-main">{ratio}</span>
+                        <span className="choice-sub">{ASPECT_HINTS[ratio]}</span>
                       </button>
                     ))}
                   </div>

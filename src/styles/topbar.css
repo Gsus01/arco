@@ -411,6 +411,11 @@
   width: 276px;
 }
 
+.camera-framing-controls {
+  display: flex;
+  gap: 8px;
+}
+
 /* Live camera mini-preview PiP */
 .camera-pip-card {
   --camera-pip-default-width: 220px;
@@ -445,6 +450,34 @@
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.camera-pip-viewport.framed {
+  container-type: size;
+}
+
+.camera-pip-viewport.framed .camera-pip-video {
+  object-fit: contain;
+}
+
+.camera-framing-source {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.camera-framing-mask {
+  position: absolute;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.56);
+  border: 1px solid rgba(224, 242, 254, 0.72);
+}
+
+.camera-pip-resize,
+.camera-pip-btn,
+.camera-pip-badge {
+  z-index: 1;
 }
 
 .camera-pip-video.mirrored,

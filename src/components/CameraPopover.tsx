@@ -1,16 +1,28 @@
 import React from "react";
 import { RefreshCw } from "lucide-react";
 import type { CameraController } from "../hooks/useCamera";
+import type { CollagePreferences } from "../hooks/useUiPreferences";
+import type { VideoAspectRatio, VideoLayoutPreset } from "../types";
+import { getAvailablePresetsForCount, VIDEO_ASPECT_RATIOS } from "../utils/videoLayout";
 
 interface CameraPopoverProps {
   camera: CameraController;
+  collage: CollagePreferences;
+  trackCount: number;
   isRecordingSession: boolean;
 }
 
 export const CameraPopover: React.FC<CameraPopoverProps> = ({
   camera,
+  collage,
+  trackCount,
   isRecordingSession,
 }) => {
+  const { aspectRatio, layoutPreset, framingGuideEnabled } = collage;
+  const presets = framingGuideEnabled && trackCount >= 2
+    ? getAvailablePresetsForCount(trackCount, aspectRatio)
+    : [];
+
   return (
     <div
       className="popover-panel camera-popover"
@@ -92,6 +104,55 @@ export const CameraPopover: React.FC<CameraPopoverProps> = ({
             >
               {camera.showPreview ? "ON" : "OFF"}
             </button>
+          </div>
+        )}
+
+        <div className="popover-row">
+          <span>Guía de encuadre</span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Guía de encuadre"
+            aria-checked={framingGuideEnabled}
+            className={`switch-pill ${framingGuideEnabled ? "on" : ""}`}
+            data-testid="camera-framing-guide-switch"
+            onClick={() => collage.setFramingGuideEnabled(!framingGuideEnabled)}
+          >
+            {framingGuideEnabled ? "ON" : "OFF"}
+          </button>
+        </div>
+
+        {framingGuideEnabled && (
+          <div className="camera-framing-controls">
+            <label className="popover-stack">
+              <span className="popover-label">Formato</span>
+              <select
+                className="popover-select"
+                data-testid="camera-framing-ratio"
+                value={aspectRatio}
+                onChange={(e) => collage.setAspectRatio(e.target.value as VideoAspectRatio)}
+              >
+                {VIDEO_ASPECT_RATIOS.map((ratio) => (
+                  <option key={ratio} value={ratio}>{ratio}</option>
+                ))}
+              </select>
+            </label>
+            {presets.length > 0 && (
+              <label className="popover-stack">
+                <span className="popover-label">Disposición</span>
+                <select
+                  className="popover-select"
+                  data-testid="camera-framing-preset"
+                  value={presets.some((preset) => preset.value === layoutPreset) ? layoutPreset : "auto"}
+                  onChange={(e) => collage.setLayoutPreset(e.target.value as VideoLayoutPreset)}
+                >
+                  <option value="auto">Automática</option>
+                  {presets.map(({ value, label }) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
         )}
 
