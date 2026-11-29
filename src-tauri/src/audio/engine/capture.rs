@@ -1,7 +1,7 @@
 #[cfg(not(windows))]
 use cpal::traits::DeviceTrait;
 #[cfg(not(windows))]
-use cpal::{FromSample, I24, SampleFormat};
+use cpal::{FromSample, I24, Sample, SampleFormat};
 use ringbuf::HeapCons;
 #[cfg(not(windows))]
 use ringbuf::HeapProd;
