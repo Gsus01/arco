@@ -355,7 +355,7 @@ impl AudioEngine {
                         .store(cfg.input_channel_mode.to_u8(), Ordering::Release);
 
                     let rb = HeapRb::<f32>::new(PROJECT_SAMPLE_RATE as usize * 4);
-                    let (mut prod, mut cons) = rb.split();
+                    let (prod, mut cons) = rb.split();
 
                     let stop_flag = Arc::new(AtomicBool::new(false));
                     let stop_clone = Arc::clone(&stop_flag);
@@ -399,6 +399,7 @@ impl AudioEngine {
 
                     #[cfg(windows)]
                     {
+                        let mut prod = prod;
                         let shared_mode = Arc::clone(&shared_dev);
                         let shared_cb = Arc::clone(&shared_dev);
                         match start_wasapi_capture(
