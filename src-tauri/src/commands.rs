@@ -97,6 +97,12 @@ pub struct AppStateInner {
 #[derive(Clone)]
 pub struct AppState(pub Arc<AppStateInner>);
 
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AppState {
     pub fn new() -> Self {
         let default_dir = default_projects_root().join("MiArregloViolin");
@@ -169,7 +175,10 @@ impl AppStateInner {
                 let dir = self.project_dir.lock().unwrap().clone();
                 let (latest, seq) = {
                     let p = self.project.lock().unwrap();
-                    (p.clone(), self.snapshot_seq.fetch_add(1, Ordering::AcqRel) + 1)
+                    (
+                        p.clone(),
+                        self.snapshot_seq.fetch_add(1, Ordering::AcqRel) + 1,
+                    )
                 };
                 let _ = self.write_snapshot(&dir, &latest, seq);
             }
@@ -361,10 +370,7 @@ impl AppStateInner {
                         })
                     })
                     .collect();
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok())
-                    .collect()
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
 
             let still_current = self.sync_generation.load(Ordering::Acquire) == my_gen;
@@ -419,7 +425,7 @@ impl AppStateInner {
         self.emit_fx_busy(app, busy);
 
         let mut loaded = Vec::with_capacity(project.tracks.len());
-        for (track, samples) in project.tracks.iter().zip(resolved.into_iter()) {
+        for (track, samples) in project.tracks.iter().zip(resolved) {
             let is_rec_target = effective_rec_id == Some(track.id.as_str());
             let offset_samples =
                 ((track.offset_ms as f64 / 1000.0) * PROJECT_SAMPLE_RATE as f64).round() as i64;
@@ -735,7 +741,8 @@ pub async fn capture_noise_profile(
             .capture_noise_samples(2.0)
             .map_err(|e| e.to_string())?;
         let profile = compute_noise_profile(&samples, PROJECT_SAMPLE_RATE);
-        let meta = summarize_noise_profile(&samples, &profile, PROJECT_SAMPLE_RATE, now_unix_secs());
+        let meta =
+            summarize_noise_profile(&samples, &profile, PROJECT_SAMPLE_RATE, now_unix_secs());
 
         let dir = inner.project_dir.lock().unwrap().clone();
         let updated = {
@@ -763,7 +770,9 @@ pub async fn capture_noise_profile(
                 p.denoise.profile_meta = Some(meta);
                 p.denoise.enabled = true;
             }
-            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner
+                .save_locked_project(&dir, &p)
+                .map_err(|e| e.to_string())?;
             p.clone()
         };
         Ok::<Project, String>(updated)
@@ -882,7 +891,9 @@ pub async fn delete_track(
                     let _ = fs::remove_file(takes_dir(&dir).join(&take.file_name));
                 }
             }
-            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner
+                .save_locked_project(&dir, &p)
+                .map_err(|e| e.to_string())?;
             p.clone()
         };
 
@@ -1046,7 +1057,9 @@ pub async fn delete_take(
                     track.active_take_id = track.takes.last().map(|t| t.id.clone());
                 }
             }
-            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner
+                .save_locked_project(&dir, &p)
+                .map_err(|e| e.to_string())?;
             p.clone()
         };
 
@@ -1152,7 +1165,9 @@ pub async fn transport_stop_record(
                     track.takes.push(take);
                     track.active_take_id = Some(take_id);
                 }
-                inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
+                inner
+                    .save_locked_project(&dir, &p)
+                    .map_err(|e| e.to_string())?;
             }
             p.clone()
         };

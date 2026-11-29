@@ -97,12 +97,8 @@ pub fn extract_channel(frame: &[f32], mode: InputChannelMode) -> f32 {
 pub fn list_audio_devices() -> Result<AudioDeviceList> {
     let host = cpal::default_host();
 
-    let default_in_name = host
-        .default_input_device()
-        .and_then(|d| d.name().ok());
-    let default_out_name = host
-        .default_output_device()
-        .and_then(|d| d.name().ok());
+    let default_in_name = host.default_input_device().and_then(|d| d.name().ok());
+    let default_out_name = host.default_output_device().and_then(|d| d.name().ok());
 
     let mut inputs = Vec::new();
     if let Ok(devs) = host.input_devices() {
