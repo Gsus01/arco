@@ -205,6 +205,7 @@ where
     f32: FromSample<T>,
 {
     let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
+    let shared_err = Arc::clone(&shared);
     let stream = device
         .build_input_stream(
             stream_cfg,
@@ -251,7 +252,7 @@ where
                     shared.input_clip.store(true, Ordering::Relaxed);
                 }
             },
-            |err| eprintln!("[Arco] Input callback error: {err}"),
+            move |err| super::report_stream_error(&shared_err, "Input", &err),
             None,
         )
         .map_err(|e| AppError::Audio(e.to_string()))?;

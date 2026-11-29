@@ -6,21 +6,53 @@ pub mod project;
 pub mod state;
 
 use state::AppState;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Telemetry cadence (~30 fps) and the longest gap between two events when nothing changes.
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(33);
 const TELEMETRY_HEARTBEAT: Duration = Duration::from_millis(500);
 
+/// Desktop keeps projects in Documents; mobile uses the app-scoped data dir (Android
+/// scoped storage forbids arbitrary paths).
+fn projects_root(app: &AppHandle) -> PathBuf {
+    #[cfg(mobile)]
+    match app.path().app_data_dir() {
+        Ok(dir) => return dir.join("ArcoProjects"),
+        Err(e) => eprintln!("[Arco] app_data_dir unavailable ({e}); using default root"),
+    }
+    #[cfg(desktop)]
+    let _ = app;
+    project::default_projects_root()
+}
+
+/// Releases the audio devices while the app is in the background (Android onPause) and
+/// reopens them on return; also covers the mic permission dialog round-trip.
+fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(mobile)]
+    if let Some(state) = window.try_state::<AppState>() {
+        match event {
+            tauri::WindowEvent::Suspended => state.0.engine.suspend_for_background(),
+            tauri::WindowEvent::Resumed => state.0.engine.resume_from_background(),
+            _ => {}
+        }
+    }
+    #[cfg(desktop)]
+    let _ = (window, event);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new())
+        .plugin(commands::mobile::init())
+        .on_window_event(handle_window_event)
         .setup(|app| {
+            app.manage(AppState::with_projects_root(projects_root(app.handle())));
+
             // Decode the project's takes (and run any denoise pass) off the startup path so
             // the window shows up immediately; commands that need the buffers sync on demand.
             let inner = Arc::clone(&app.state::<AppState>().0);
@@ -79,6 +111,13 @@ pub fn run() {
             commands::audio::run_latency_calibration,
             commands::export::export_project_wav,
             commands::project::reveal_in_explorer,
+            commands::project::list_library_projects,
+            commands::project::create_library_project,
+            commands::project::rename_library_project,
+            commands::project::delete_library_project,
+            commands::mobile::request_microphone_permission,
+            commands::mobile::share_file,
+            commands::mobile::save_to_downloads,
         ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando Arco");

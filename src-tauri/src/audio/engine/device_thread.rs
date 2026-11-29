@@ -5,8 +5,9 @@ use ringbuf::traits::Producer;
 use ringbuf::traits::Split;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 use super::EngineShared;
 #[cfg(not(windows))]
@@ -22,6 +23,9 @@ use crate::audio::win_capture::{WinCaptureStream, start_wasapi_capture};
 use crate::audio::{AudioConfig, find_output_device};
 use crate::error::AppResult;
 use crate::project::PROJECT_SAMPLE_RATE;
+
+/// How often the controller checks whether a stream reported its device as lost.
+const RECONNECT_POLL: Duration = Duration::from_millis(500);
 
 pub(crate) enum DeviceThreadCmd {
     Configure(AudioConfig, Sender<AppResult<()>>),
@@ -49,6 +53,8 @@ fn open_streams(
     }
     *in_slot = None;
     *out_slot = None;
+    shared.input_active.store(false, Ordering::Release);
+    shared.streams_lost.store(false, Ordering::Release);
 
     shared
         .input_channel_mode
@@ -91,6 +97,7 @@ fn open_streams(
         ) {
             Ok(stream) => {
                 *in_slot = Some(InputStreamHandle::WasapiRaw(stream));
+                shared.input_active.store(true, Ordering::Release);
             }
             Err(e) => {
                 eprintln!("[Arco] WASAPI RAW capture unavailable ({e}); trying fallback");
@@ -101,10 +108,15 @@ fn open_streams(
     #[cfg(not(windows))]
     if let Some(in_dev) = find_input_device(cfg.input_device_id.as_deref()) {
         match build_input_stream(&in_dev, Arc::clone(shared), prod) {
-            Ok(stream) => {
-                let _ = stream.play();
-                *in_slot = Some(InputStreamHandle::Cpal(stream));
-            }
+            // On Android this fails until RECORD_AUDIO is granted; the UI asks for it and
+            // reopens the streams, so a missing input is not fatal.
+            Ok(stream) => match stream.play() {
+                Ok(()) => {
+                    *in_slot = Some(InputStreamHandle::Cpal(stream));
+                    shared.input_active.store(true, Ordering::Release);
+                }
+                Err(e) => eprintln!("[Arco] Input stream could not start: {e}"),
+            },
             Err(e) => eprintln!("[Arco] Input stream error: {e}"),
         }
     }
@@ -127,6 +139,8 @@ pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThr
             let mut in_stream: Option<InputStreamHandle> = None;
             let mut out_stream: Option<cpal::Stream> = None;
             let mut drain_stop: Option<Arc<AtomicBool>> = None;
+            // Config of the open streams; `None` while paused (calibration / background).
+            let mut active_cfg = Some(AudioConfig::default());
 
             let _ = open_streams(
                 &shared,
@@ -136,9 +150,29 @@ pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThr
                 &mut drain_stop,
             );
 
-            while let Ok(cmd) = device_rx.recv() {
+            loop {
+                let cmd = match device_rx.recv_timeout(RECONNECT_POLL) {
+                    Ok(cmd) => cmd,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(cfg) = &active_cfg
+                            && shared.streams_lost.load(Ordering::Acquire)
+                            && let Err(e) = open_streams(
+                                &shared,
+                                cfg,
+                                &mut in_stream,
+                                &mut out_stream,
+                                &mut drain_stop,
+                            )
+                        {
+                            eprintln!("[Arco] Reconnecting audio streams failed: {e}");
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 match cmd {
-                    DeviceThreadCmd::Configure(cfg, reply) => {
+                    DeviceThreadCmd::Configure(cfg, reply)
+                    | DeviceThreadCmd::ResumeStreams(cfg, reply) => {
                         let res = open_streams(
                             &shared,
                             &cfg,
@@ -146,6 +180,7 @@ pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThr
                             &mut out_stream,
                             &mut drain_stop,
                         );
+                        active_cfg = Some(cfg);
                         let _ = reply.send(res);
                     }
                     DeviceThreadCmd::PauseStreams(reply) => {
@@ -154,17 +189,9 @@ pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThr
                         }
                         in_stream = None;
                         out_stream = None;
+                        active_cfg = None;
+                        shared.input_active.store(false, Ordering::Release);
                         let _ = reply.send(());
-                    }
-                    DeviceThreadCmd::ResumeStreams(cfg, reply) => {
-                        let res = open_streams(
-                            &shared,
-                            &cfg,
-                            &mut in_stream,
-                            &mut out_stream,
-                            &mut drain_stop,
-                        );
-                        let _ = reply.send(res);
                     }
                 }
             }

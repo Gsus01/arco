@@ -12,7 +12,10 @@ blob-report/
 
 # Rust / Tauri build
 src-tauri/target/
-src-tauri/gen/
+# Generated schemas are rebuilt by tauri-build; the Android project is versioned (manifest,
+# permissions, Kotlin bridge) and keeps its own .gitignore for build outputs.
+src-tauri/gen/*
+!src-tauri/gen/android/
 
 # OS / Editor
 .DS_Store
