@@ -1,15 +1,73 @@
-import React, { useEffect, useRef } from "react";
-import { FlipHorizontal2, Minimize2, Video } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Minimize2, Video } from "lucide-react";
 import type { CameraController } from "../hooks/useCamera";
+import { readNumberPref, writePref } from "../platform/storage";
+
+const WIDTH_PREF = "arco.cameraPipWidth";
+const MIN_WIDTH = 140;
+const MAX_WIDTH = 640;
+const HEIGHT_PER_WIDTH = 9 / 16;
 
 interface CameraPreviewPipProps {
   camera: CameraController;
   isRecordingSession: boolean;
+  uiScale: number;
 }
 
 export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
-  ({ camera, isRecordingSession }) => {
+  ({ camera, isRecordingSession, uiScale }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
+    const cardRef = useRef<HTMLDivElement | null>(null);
+    const dragRef = useRef<{
+      pointerId: number;
+      startX: number;
+      startY: number;
+      startWidth: number;
+      width: number;
+    } | null>(null);
+    const [preferredWidth, setPreferredWidth] = useState(() =>
+      readNumberPref(WIDTH_PREF, 0, MIN_WIDTH, MAX_WIDTH)
+    );
+    const [dragWidth, setDragWidth] = useState<number | null>(null);
+    const [bounds, setBounds] = useState({ maxWidth: MAX_WIDTH, defaultWidth: 220 });
+    const visible = camera.enabled && camera.showPreview;
+
+    useLayoutEffect(() => {
+      const card = cardRef.current;
+      const stage = card?.parentElement;
+      if (!card || !stage) return;
+
+      const measure = () => {
+        const maxWidth = Math.max(
+          0,
+          Math.min(MAX_WIDTH, stage.clientWidth - 24, Math.floor((stage.clientHeight - 24) / HEIGHT_PER_WIDTH))
+        );
+        const defaultWidth = parseFloat(
+          getComputedStyle(card).getPropertyValue("--camera-pip-default-width")
+        ) || 220;
+        setBounds((prev) =>
+          prev.maxWidth === maxWidth && prev.defaultWidth === defaultWidth
+            ? prev
+            : { maxWidth, defaultWidth }
+        );
+      };
+
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(stage);
+      window.addEventListener("resize", measure);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", measure);
+      };
+    }, [visible, uiScale]);
+
+    useEffect(() => {
+      if (!visible) {
+        dragRef.current = null;
+        setDragWidth(null);
+      }
+    }, [visible]);
 
     useEffect(() => {
       const el = videoRef.current;
@@ -21,7 +79,51 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
       return () => {
         el.srcObject = null;
       };
-    }, [camera.stream]);
+    }, [camera.stream, visible]);
+
+    const { maxWidth, defaultWidth } = bounds;
+    const minWidth = Math.min(MIN_WIDTH, maxWidth);
+    const customWidth = dragWidth ?? preferredWidth;
+    const clampWidth = (width: number) => Math.min(maxWidth, Math.max(minWidth, Math.round(width)));
+    const width = clampWidth(customWidth || defaultWidth);
+
+    const saveWidth = (nextWidth: number) => {
+      setPreferredWidth(nextWidth);
+      writePref(WIDTH_PREF, String(nextWidth));
+    };
+
+    const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || dragRef.current) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startWidth: width,
+        width,
+      };
+    };
+
+    const resizeFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const dx = (drag.startX - event.clientX) / uiScale;
+      const dy = (drag.startY - event.clientY) / uiScale;
+      // Project the pointer movement onto the fixed-aspect diagonal.
+      const delta = (dx + dy * HEIGHT_PER_WIDTH) / (1 + HEIGHT_PER_WIDTH ** 2);
+      drag.width = clampWidth(drag.startWidth + delta);
+      setDragWidth(drag.width);
+    };
+
+    const finishResize = (event: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.type === "pointerup" && drag.width !== drag.startWidth) {
+        saveWidth(clampWidth(drag.width));
+      }
+      dragRef.current = null;
+      setDragWidth(null);
+    };
 
     if (!camera.enabled) return null;
 
@@ -45,9 +147,11 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
 
     return (
       <div
+        ref={cardRef}
         className={`camera-pip-card ${isRecordingSession ? "recording" : ""}`}
         data-testid="camera-preview"
         aria-label="Vista previa de cámara"
+        style={{ width: customWidth ? width : undefined, maxWidth }}
       >
         <div className="camera-pip-viewport">
           {camera.stream ? (
@@ -69,36 +173,60 @@ export const CameraPreviewPip: React.FC<CameraPreviewPipProps> = React.memo(
             </div>
           )}
 
-          <div className="camera-pip-overlay-top">
-            <span className={`camera-pip-badge ${isRecordingSession ? "rec" : ""}`}>
-              <span className="camera-pip-dot" />
-              {isRecordingSession ? "REC" : "LIVE"}
-            </span>
-            <div className="camera-pip-actions">
-              {!isRecordingSession && (
-                <button
-                  type="button"
-                  className={`camera-pip-btn ${camera.mirrored ? "active" : ""}`}
-                  data-testid="camera-pip-mirror"
-                  onClick={() => camera.setMirrored(!camera.mirrored)}
-                  aria-label="Invertir espejo"
-                  title="Modo espejo"
-                >
-                  <FlipHorizontal2 size={12} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="camera-pip-btn"
-                data-testid="camera-pip-minimize"
-                onClick={() => camera.setShowPreview(false)}
-                aria-label="Ocultar vista previa"
-                title="Minimizar vista previa"
-              >
-                <Minimize2 size={12} />
-              </button>
-            </div>
-          </div>
+          <div
+            className="camera-pip-resize"
+            data-testid="camera-pip-resize"
+            role="slider"
+            tabIndex={0}
+            aria-label="Tamaño de vista previa"
+            aria-valuemin={minWidth}
+            aria-valuemax={maxWidth}
+            aria-valuenow={width}
+            onPointerDown={handlePointerDown}
+            onPointerMove={resizeFromPointer}
+            onPointerUp={finishResize}
+            onPointerCancel={finishResize}
+            onLostPointerCapture={finishResize}
+            onKeyDown={(event) => {
+              let nextWidth: number;
+              switch (event.key) {
+                case "ArrowUp":
+                case "ArrowRight":
+                  nextWidth = width + 10;
+                  break;
+                case "ArrowDown":
+                case "ArrowLeft":
+                  nextWidth = width - 10;
+                  break;
+                case "Home":
+                  nextWidth = minWidth;
+                  break;
+                case "End":
+                  nextWidth = maxWidth;
+                  break;
+                default:
+                  return;
+              }
+              event.preventDefault();
+              event.stopPropagation();
+              const next = clampWidth(nextWidth);
+              if (next !== width) saveWidth(next);
+            }}
+          />
+          <button
+            type="button"
+            className="camera-pip-btn"
+            data-testid="camera-pip-minimize"
+            onClick={() => camera.setShowPreview(false)}
+            aria-label="Ocultar vista previa"
+            title="Minimizar vista previa"
+          >
+            <Minimize2 size={12} />
+          </button>
+          <span className={`camera-pip-badge ${isRecordingSession ? "rec" : ""}`}>
+            <span className="camera-pip-dot" />
+            {isRecordingSession ? "REC" : "LIVE"}
+          </span>
         </div>
       </div>
     );

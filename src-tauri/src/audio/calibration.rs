@@ -231,6 +231,7 @@ pub fn run_loopback_calibration(
                     buf.extend_from_slice(samples_48k);
                 }
             },
+            || {},
         )?
     };
 

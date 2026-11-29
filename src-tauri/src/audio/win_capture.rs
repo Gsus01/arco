@@ -95,14 +95,16 @@ fn find_wasapi_input_device(device_name: Option<&str>) -> Result<wasapi::Device>
         .map_err(|e| anyhow!("No se encontró dispositivo de entrada WASAPI: {e}"))
 }
 
-pub fn start_wasapi_capture<F>(
+pub fn start_wasapi_capture<F, L>(
     device_name: Option<String>,
     raw_mode: bool,
     get_channel_mode: impl Fn() -> InputChannelMode + Send + 'static,
     mut on_samples: F,
+    on_stream_lost: L,
 ) -> Result<WinCaptureStream>
 where
     F: FnMut(f32, f32, bool, &[f32]) + Send + 'static,
+    L: Fn() + Send + 'static,
 {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
@@ -257,7 +259,7 @@ where
             let mut out_48k: Vec<f32> = Vec::with_capacity(4096);
             let mut frame_f32 = [0.0_f32; 16];
 
-            while !stop_clone.load(Ordering::Acquire) {
+            'capture: while !stop_clone.load(Ordering::Acquire) {
                 let _ = h_event.wait_for_event(50);
                 if stop_clone.load(Ordering::Acquire) {
                     break;
@@ -266,16 +268,24 @@ where
                 loop {
                     let next_frames = match capture_client.get_next_packet_size() {
                         Ok(Some(n)) if n > 0 => n as usize,
-                        _ => break,
+                        Ok(_) => break,
+                        Err(e) => {
+                            eprintln!("[Arco] WASAPI capture stream lost ({e}); reopening");
+                            on_stream_lost();
+                            break 'capture;
+                        }
                     };
                     let needed = next_frames * bytes_per_frame;
                     if raw_buf.len() < needed {
                         raw_buf.resize(needed, 0);
                     }
-                    let Ok((frames_read, _info)) =
-                        capture_client.read_from_device(&mut raw_buf[..needed])
-                    else {
-                        break;
+                    let (frames_read, _info) = match capture_client.read_from_device(&mut raw_buf[..needed]) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            eprintln!("[Arco] WASAPI read error ({e}); reopening");
+                            on_stream_lost();
+                            break 'capture;
+                        }
                     };
                     if frames_read == 0 {
                         break;

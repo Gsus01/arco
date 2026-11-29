@@ -432,7 +432,7 @@ input {
   }
 
   .camera-pip-card {
-    width: 156px;
+    --camera-pip-default-width: 156px;
     right: 10px;
     bottom: 10px;
   }
@@ -451,6 +451,11 @@ input {
   .camera-pip-btn {
     width: 36px;
     height: 36px;
+  }
+
+  .camera-pip-resize {
+    width: 44px;
+    height: 44px;
   }
 
   .color-swatch {

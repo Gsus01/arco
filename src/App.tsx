@@ -304,6 +304,7 @@ export default function App() {
           <CameraPreviewPip
             camera={camera}
             isRecordingSession={isRecordingSession}
+            uiScale={prefs.uiScale}
           />
         </div>
 

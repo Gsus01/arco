@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Circle, MoreHorizontal, Power, Trash2, Video, Volume2 } from "lucide-react";
 import type { Project, Track } from "../types";
@@ -101,7 +101,27 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const activeTake =
+    track.takes.find((t) => t.id === track.activeTakeId) ?? null;
+
+  useLayoutEffect(() => {
+    const popover = popoverRef.current;
+    const button = moreButtonRef.current;
+    if (!menuOpen || compact || !popover || !button) return;
+
+    const rect = button.getBoundingClientRect();
+    const { width, height } = popover.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+    const below = rect.bottom + 7;
+    const top =
+      below + height <= window.innerHeight - 8
+        ? below
+        : Math.max(8, rect.top - height - 7);
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+  }, [menuOpen, compact, activeTake?.name, confirmDelete]);
 
   useEffect(() => {
     if (!menuOpen) {
@@ -113,17 +133,34 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
       if (
         menuRef.current &&
         !menuRef.current.contains(target) &&
-        !sheetRef.current?.contains(target)
+        !popoverRef.current?.contains(target)
       ) {
         setMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onOutside);
-    return () => window.removeEventListener("mousedown", onOutside);
-  }, [menuOpen]);
+    if (compact) return () => window.removeEventListener("mousedown", onOutside);
 
-  const activeTake =
-    track.takes.find((t) => t.id === track.activeTakeId) ?? null;
+    const close = () => setMenuOpen(false);
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node) || !popoverRef.current?.contains(e.target)) close();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("mousedown", onOutside);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [menuOpen, compact]);
 
   const fxState = getTrackFxState(track);
   const globalFxOn = projectHasGlobalFx(project);
@@ -340,6 +377,7 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
       <button
         className={`track-chip more-chip ${menuOpen ? "active" : ""}`}
         data-testid="track-more-btn"
+        ref={moreButtonRef}
         aria-label={`Opciones de ${track.name}`}
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen((v) => !v)}
@@ -348,28 +386,31 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
         <MoreHorizontal size={13} />
       </button>
       {menuOpen &&
-        (compact ? (
-          // Bottom sheet in a portal: escapes the sticky header's stacking context.
-          createPortal(
+        createPortal(
+          compact ? (
             <div className="track-sheet-backdrop" onClick={() => setMenuOpen(false)}>
               <div
                 className="popover-panel track-popover track-sheet"
                 data-testid="track-popover"
-                ref={sheetRef}
+                ref={popoverRef}
                 role="dialog"
                 aria-label={`Opciones de ${track.name}`}
                 onClick={(e) => e.stopPropagation()}
               >
                 {menuSections}
               </div>
-            </div>,
-            document.body
-          )
-        ) : (
-          <div className="popover-panel track-popover" data-testid="track-popover">
-            {menuSections}
-          </div>
-        ))}
+            </div>
+          ) : (
+            <div
+              className="popover-panel track-popover track-popover-desktop"
+              data-testid="track-popover"
+              ref={popoverRef}
+            >
+              {menuSections}
+            </div>
+          ),
+          document.body
+        )}
     </div>
   );
 

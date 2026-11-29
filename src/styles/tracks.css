@@ -143,6 +143,14 @@
   color: var(--text);
 }
 
+.track-popover-desktop {
+  position: fixed;
+  right: auto;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
+
 /* Row 2: Precision Volume Fader + Rotary Pan Knob */
 .track-mixer-row {
   display: flex;

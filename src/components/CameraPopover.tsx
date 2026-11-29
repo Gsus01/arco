@@ -18,8 +18,8 @@ export const CameraPopover: React.FC<CameraPopoverProps> = ({
       role="dialog"
       aria-label="Ajustes de cámara"
     >
-      <div className="popover-header-row">
-        <div className="popover-title">Cámara (solo vídeo)</div>
+      <div className="popover-title-row">
+        <span>Cámara</span>
         {!camera.isMockCamera && (
           <button
             className="icon-btn"
@@ -47,10 +47,10 @@ export const CameraPopover: React.FC<CameraPopoverProps> = ({
           </button>
         </div>
 
-        <label className="popover-field">
-          <span>Cámara</span>
+        <label className="popover-stack">
+          <span className="popover-label">Cámara</span>
           <select
-            className="popover-select"
+            className="popover-select full"
             data-testid="camera-device-select"
             value={camera.selectedCameraId}
             disabled={isRecordingSession || camera.cameras.length === 0}
@@ -69,7 +69,7 @@ export const CameraPopover: React.FC<CameraPopoverProps> = ({
         </label>
 
         <div className="popover-row">
-          <span>Modo espejo (frontal)</span>
+          <span>Modo espejo</span>
           <button
             type="button"
             className={`switch-pill ${camera.mirrored ? "on" : ""}`}
@@ -94,10 +94,6 @@ export const CameraPopover: React.FC<CameraPopoverProps> = ({
             </button>
           </div>
         )}
-
-        <div className="popover-hint">
-          La cámara captura únicamente imagen (sin micrófono) para no alterar el motor de audio de baja latencia.
-        </div>
 
         {camera.cameraError && <div className="alert-error">{camera.cameraError}</div>}
       </div>

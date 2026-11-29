@@ -13,8 +13,8 @@ use crate::audio::reverb::ReverbSettings;
 use crate::error::{AppResult, lock_mutex};
 use crate::metronome::samples_per_beat;
 use crate::project::{
-    PROJECT_SAMPLE_RATE, Take, WAVEFORM_BUCKETS, compute_peaks, now_unix_secs, takes_dir,
-    write_wav_f32_mono,
+    PROJECT_SAMPLE_RATE, Take, WAVEFORM_BUCKETS, compute_peaks, ensure_project_dir, now_unix_secs,
+    takes_dir, write_wav_f32_mono,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +300,7 @@ pub(crate) fn stop_recording(
     let take_id = Uuid::new_v4().to_string();
     let short_id = &take_id[..8];
     let file_name = format!("take_{}_{}.wav", cap.take_number, short_id);
+    ensure_project_dir(&cap.project_dir)?;
     let out_path = takes_dir(&cap.project_dir).join(&file_name);
     write_wav_f32_mono(&out_path, &aligned, PROJECT_SAMPLE_RATE)?;
 

@@ -417,6 +417,8 @@ export function useWorkspace({
 
       if (isRecordingActive()) {
         const snapshot = lastLiveRecRef.current;
+        const wasRecording =
+          telemetryRef.current.mode === "recording" || snapshot !== null;
         const recTrackId =
           telemetryRef.current.recordingTrackId ?? snapshot?.trackId ?? null;
         if (snapshot && telemetryRef.current.mode === "recording") {
@@ -443,6 +445,8 @@ export function useWorkspace({
           setProject(finalProject);
           if (savedTakeId) {
             flashStatus("Toma guardada.");
+          } else if (wasRecording) {
+            flashStatus("No se recibió audio del micrófono; no se guardó la toma.");
           }
         } catch (e) {
           if (onDiscardVideoRecordRef.current) {
