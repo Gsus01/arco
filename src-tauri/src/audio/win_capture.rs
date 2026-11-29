@@ -1,15 +1,15 @@
 #![cfg(windows)]
 
-use anyhow::{anyhow, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
+use anyhow::{Result, anyhow};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use wasapi::{
-    initialize_mta, AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory,
-    StreamMode, StreamOption, WaveFormat,
+    AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory, StreamMode,
+    StreamOption, WaveFormat, initialize_mta,
 };
 
-use crate::audio::{extract_channel, InputChannelMode, StreamingResampler};
+use crate::audio::{InputChannelMode, StreamingResampler, extract_channel};
 use crate::project::PROJECT_SAMPLE_RATE;
 
 /// Handle to a dedicated Windows WASAPI capture thread that requests

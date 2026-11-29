@@ -12,7 +12,7 @@ use crate::audio::reverb::ReverbSettings;
 /// When `use_custom == false`, the track follows the project's Global FX seamlessly.
 /// When `use_custom == true`, the track runs its own independent 4-module FX rack
 /// (reverb, denoise, EQ, compressor) without being double-processed by Global FX.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackFxConfig {
     /// When true, this track plays 100% original/dry (skips both global and custom FX).
@@ -29,19 +29,6 @@ pub struct TrackFxConfig {
     pub compressor: CompressorSettings,
     #[serde(default)]
     pub denoise: DenoiseSettings,
-}
-
-impl Default for TrackFxConfig {
-    fn default() -> Self {
-        Self {
-            bypass: false,
-            use_custom: false,
-            reverb: ReverbSettings::default(),
-            eq: EqSettings::default(),
-            compressor: CompressorSettings::default(),
-            denoise: DenoiseSettings::default(),
-        }
-    }
 }
 
 #[cfg(test)]

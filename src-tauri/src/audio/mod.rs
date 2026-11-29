@@ -101,12 +101,8 @@ fn device_name(dev: &cpal::Device) -> Option<String> {
 pub fn list_audio_devices() -> Result<AudioDeviceList> {
     let host = cpal::default_host();
 
-    let default_in_name = host
-        .default_input_device()
-        .and_then(|d| device_name(&d));
-    let default_out_name = host
-        .default_output_device()
-        .and_then(|d| device_name(&d));
+    let default_in_name = host.default_input_device().and_then(|d| device_name(&d));
+    let default_out_name = host.default_output_device().and_then(|d| device_name(&d));
 
     let mut inputs = Vec::new();
     if let Ok(devs) = host.input_devices() {

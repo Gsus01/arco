@@ -1,6 +1,6 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, I24};
+use cpal::{FromSample, I24, Sample, SampleFormat};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +10,9 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use crate::audio::win_capture::start_wasapi_capture;
+use crate::audio::{InputChannelMode, find_output_device, resample_linear};
 #[cfg(not(windows))]
 use crate::audio::{extract_channel, find_input_device};
-use crate::audio::{find_output_device, resample_linear, InputChannelMode};
 use crate::project::PROJECT_SAMPLE_RATE;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,8 +267,8 @@ pub fn run_loopback_calibration(
                         let mut tmp = [0.0_f32; 8];
                         let ch = in_ch.min(tmp.len());
                         for frame in data.chunks_exact(in_ch) {
-                            for c in 0..ch {
-                                tmp[c] = f32::from_sample(frame[c]);
+                            for (dst, &src) in tmp[..ch].iter_mut().zip(&frame[..ch]) {
+                                *dst = f32::from_sample(src);
                             }
                             buf.push(extract_channel(&tmp[..ch], channel_mode));
                         }
@@ -285,19 +285,49 @@ pub fn run_loopback_calibration(
         let done_in = Arc::clone(&done);
         let stream = match in_cfg.sample_format() {
             SampleFormat::F32 => build_cal_in::<f32>(
-                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+                &in_dev,
+                in_stream_cfg,
+                in_ch,
+                channel_mode,
+                rec_clone,
+                started_in,
+                done_in,
             )?,
             SampleFormat::I32 => build_cal_in::<i32>(
-                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+                &in_dev,
+                in_stream_cfg,
+                in_ch,
+                channel_mode,
+                rec_clone,
+                started_in,
+                done_in,
             )?,
             SampleFormat::I24 => build_cal_in::<I24>(
-                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+                &in_dev,
+                in_stream_cfg,
+                in_ch,
+                channel_mode,
+                rec_clone,
+                started_in,
+                done_in,
             )?,
             SampleFormat::I16 => build_cal_in::<i16>(
-                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+                &in_dev,
+                in_stream_cfg,
+                in_ch,
+                channel_mode,
+                rec_clone,
+                started_in,
+                done_in,
             )?,
             SampleFormat::U16 => build_cal_in::<u16>(
-                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+                &in_dev,
+                in_stream_cfg,
+                in_ch,
+                channel_mode,
+                rec_clone,
+                started_in,
+                done_in,
             )?,
             fmt => return Err(anyhow!("Formato de entrada no soportado: {fmt:?}")),
         };
@@ -355,16 +385,40 @@ pub fn run_loopback_calibration(
     let out_stream_cfg: cpal::StreamConfig = out_cfg.into();
     let out_stream = match out_cfg.sample_format() {
         SampleFormat::F32 => build_cal_out::<f32>(
-            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+            &out_dev,
+            out_stream_cfg,
+            out_ch,
+            play_buf_out,
+            arm_out,
+            started_out,
+            done_out,
         )?,
         SampleFormat::I32 => build_cal_out::<i32>(
-            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+            &out_dev,
+            out_stream_cfg,
+            out_ch,
+            play_buf_out,
+            arm_out,
+            started_out,
+            done_out,
         )?,
         SampleFormat::I24 => build_cal_out::<I24>(
-            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+            &out_dev,
+            out_stream_cfg,
+            out_ch,
+            play_buf_out,
+            arm_out,
+            started_out,
+            done_out,
         )?,
         SampleFormat::I16 => build_cal_out::<i16>(
-            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+            &out_dev,
+            out_stream_cfg,
+            out_ch,
+            play_buf_out,
+            arm_out,
+            started_out,
+            done_out,
         )?,
         fmt => return Err(anyhow!("Formato de salida no soportado: {fmt:?}")),
     };
