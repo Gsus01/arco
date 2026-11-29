@@ -144,8 +144,12 @@ pub fn takes_dir(dir: &Path) -> PathBuf {
 }
 
 pub fn ensure_project_dir(dir: &Path) -> Result<()> {
-    fs::create_dir_all(takes_dir(dir))
-        .with_context(|| format!("No se pudo crear la carpeta del proyecto: {}", dir.display()))?;
+    fs::create_dir_all(takes_dir(dir)).with_context(|| {
+        format!(
+            "No se pudo crear la carpeta del proyecto: {}",
+            dir.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -197,7 +201,9 @@ pub fn compute_peaks(samples: &[f32], buckets: usize) -> Vec<f32> {
     let mut peaks = Vec::with_capacity(count);
     for i in 0..count {
         let start = (i * samples.len()) / count;
-        let end = (((i + 1) * samples.len()) / count).max(start + 1).min(samples.len());
+        let end = (((i + 1) * samples.len()) / count)
+            .max(start + 1)
+            .min(samples.len());
         let mut peak = 0.0_f32;
         for &s in &samples[start..end] {
             let a = s.abs();
@@ -379,12 +385,22 @@ where
         if apply_dn {
             on_progress(
                 base_p,
-                &format!("Reduciendo ruido en {} ({}/{})...", track.name, idx + 1, total_tracks),
+                &format!(
+                    "Reduciendo ruido en {} ({}/{})...",
+                    track.name,
+                    idx + 1,
+                    total_tracks
+                ),
             );
         } else {
             on_progress(
                 base_p,
-                &format!("Procesando {} ({}/{})...", track.name, idx + 1, total_tracks),
+                &format!(
+                    "Procesando {} ({}/{})...",
+                    track.name,
+                    idx + 1,
+                    total_tracks
+                ),
             );
         }
 
@@ -437,8 +453,10 @@ where
     let has_global_tracks = active_buffers
         .iter()
         .any(|(t, _, _)| !t.fx.bypass && !t.fx.use_custom);
-    let use_global_reverb =
-        has_global_tracks && !project.fx_bypass && project.reverb.enabled && project.reverb.mix > 0.001;
+    let use_global_reverb = has_global_tracks
+        && !project.fx_bypass
+        && project.reverb.enabled
+        && project.reverb.mix > 0.001;
     let any_custom_reverb = active_buffers.iter().any(|(t, _, _)| {
         !t.fx.bypass && t.fx.use_custom && t.fx.reverb.enabled && t.fx.reverb.mix > 0.001
     });
@@ -606,9 +624,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let wav_path = dir.join("test.wav");
 
-        let src: Vec<f32> = (0..4800)
-            .map(|i| (i as f32 * 0.05).sin() * 0.5)
-            .collect();
+        let src: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         write_wav_f32_mono(&wav_path, &src, PROJECT_SAMPLE_RATE).unwrap();
         let read_back = read_wav_mono(&wav_path, PROJECT_SAMPLE_RATE).unwrap();
 
@@ -643,8 +659,12 @@ mod tests {
                 })
                 .collect();
             let file_name = format!("take_{i}.wav");
-            write_wav_f32_mono(&takes_dir(&dir).join(&file_name), &samples, PROJECT_SAMPLE_RATE)
-                .unwrap();
+            write_wav_f32_mono(
+                &takes_dir(&dir).join(&file_name),
+                &samples,
+                PROJECT_SAMPLE_RATE,
+            )
+            .unwrap();
             let take_id = format!("take-{i}");
             track.takes.push(Take {
                 id: take_id.clone(),
@@ -666,11 +686,17 @@ mod tests {
         let raw0 = read_wav_mono(&takes_dir(&dir).join("take_0.wav"), PROJECT_SAMPLE_RATE).unwrap();
         ready.insert(
             "take-0".to_string(),
-            Arc::new(denoise_audio(&raw0, PROJECT_SAMPLE_RATE, &project.tracks[0].fx.denoise)),
+            Arc::new(denoise_audio(
+                &raw0,
+                PROJECT_SAMPLE_RATE,
+                &project.tracks[0].fx.denoise,
+            )),
         );
         ready.insert(
             "take-1".to_string(),
-            Arc::new(read_wav_mono(&takes_dir(&dir).join("take_1.wav"), PROJECT_SAMPLE_RATE).unwrap()),
+            Arc::new(
+                read_wav_mono(&takes_dir(&dir).join("take_1.wav"), PROJECT_SAMPLE_RATE).unwrap(),
+            ),
         );
 
         let out_disk = dir.join("disk.wav");

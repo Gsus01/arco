@@ -22,8 +22,8 @@ use crate::audio::{extract_channel, find_input_device, StreamingResampler};
 use crate::audio::{find_output_device, AudioConfig, InputChannelMode};
 use crate::metronome::{musical_position, sample_at, samples_per_beat, MetronomeParams};
 use crate::project::{
-    compute_peaks, now_unix_secs, takes_dir, write_wav_f32_mono, Take,
-    PROJECT_SAMPLE_RATE, WAVEFORM_BUCKETS,
+    compute_peaks, now_unix_secs, takes_dir, write_wav_f32_mono, Take, PROJECT_SAMPLE_RATE,
+    WAVEFORM_BUCKETS,
 };
 
 const LIVE_PEAK_BLOCK: usize = 1440; // 30 ms @ 48 kHz
@@ -313,6 +313,12 @@ pub struct AudioEngine {
     config: Mutex<AudioConfig>,
 }
 
+impl Default for AudioEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AudioEngine {
     pub fn new() -> Self {
         let shared = Arc::new(EngineShared::new());
@@ -349,7 +355,7 @@ impl AudioEngine {
                         .store(cfg.input_channel_mode.to_u8(), Ordering::Release);
 
                     let rb = HeapRb::<f32>::new(PROJECT_SAMPLE_RATE as usize * 4);
-                    let (mut prod, mut cons) = rb.split();
+                    let (prod, mut cons) = rb.split();
 
                     let stop_flag = Arc::new(AtomicBool::new(false));
                     let stop_clone = Arc::clone(&stop_flag);
@@ -363,7 +369,9 @@ impl AudioEngine {
                                 if avail > 0 {
                                     let n = cons.pop_slice(&mut chunk);
                                     if n > 0 {
-                                        if shared_drain.noise_capture_enabled.load(Ordering::Acquire)
+                                        if shared_drain
+                                            .noise_capture_enabled
+                                            .load(Ordering::Acquire)
                                         {
                                             if let Ok(mut nbuf) =
                                                 shared_drain.noise_capture_buf.lock()
@@ -391,6 +399,7 @@ impl AudioEngine {
 
                     #[cfg(windows)]
                     {
+                        let mut prod = prod;
                         let shared_mode = Arc::clone(&shared_dev);
                         let shared_cb = Arc::clone(&shared_dev);
                         match start_wasapi_capture(
@@ -509,7 +518,8 @@ impl AudioEngine {
         self.device_tx
             .send(DeviceThreadCmd::Configure(cfg, tx))
             .map_err(|_| anyhow!("Audio controller thread stopped"))?;
-        rx.recv().map_err(|_| anyhow!("Audio controller did not respond"))?
+        rx.recv()
+            .map_err(|_| anyhow!("Audio controller did not respond"))?
     }
 
     pub fn pause_streams_for_calibration(&self) {
@@ -525,7 +535,8 @@ impl AudioEngine {
         self.device_tx
             .send(DeviceThreadCmd::ResumeStreams(cfg, tx))
             .map_err(|_| anyhow!("Audio controller thread stopped"))?;
-        rx.recv().map_err(|_| anyhow!("Audio controller did not respond"))?
+        rx.recv()
+            .map_err(|_| anyhow!("Audio controller did not respond"))?
     }
 
     pub fn set_selected_track(&self, track_id: Option<String>) {
@@ -545,9 +556,10 @@ impl AudioEngine {
         metronome_enabled: bool,
         metronome_volume: f32,
     ) {
-        self.shared
-            .bpm_x100
-            .store((bpm.clamp(20.0, 300.0) * 100.0).round() as u32, Ordering::Relaxed);
+        self.shared.bpm_x100.store(
+            (bpm.clamp(20.0, 300.0) * 100.0).round() as u32,
+            Ordering::Relaxed,
+        );
         self.shared
             .beats_per_bar
             .store(beats_per_bar.clamp(1, 12), Ordering::Relaxed);
@@ -572,7 +584,9 @@ impl AudioEngine {
     ) {
         self.shared.fx_bypass.store(fx_bypass, Ordering::Relaxed);
 
-        self.shared.reverb_enabled.store(rev.enabled, Ordering::Relaxed);
+        self.shared
+            .reverb_enabled
+            .store(rev.enabled, Ordering::Relaxed);
         self.shared.reverb_mix_x1000.store(
             (rev.mix.clamp(0.0, 0.75) * 1000.0).round() as u32,
             Ordering::Relaxed,
@@ -589,15 +603,18 @@ impl AudioEngine {
         self.shared
             .master_eq_enabled
             .store(master_eq.enabled, Ordering::Relaxed);
-        self.shared
-            .master_eq_low_bits
-            .store(master_eq.low_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
-        self.shared
-            .master_eq_mid_bits
-            .store(master_eq.mid_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
-        self.shared
-            .master_eq_high_bits
-            .store(master_eq.high_db.clamp(-6.0, 6.0).to_bits(), Ordering::Relaxed);
+        self.shared.master_eq_low_bits.store(
+            master_eq.low_db.clamp(-6.0, 6.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.shared.master_eq_mid_bits.store(
+            master_eq.mid_db.clamp(-6.0, 6.0).to_bits(),
+            Ordering::Relaxed,
+        );
+        self.shared.master_eq_high_bits.store(
+            master_eq.high_db.clamp(-6.0, 6.0).to_bits(),
+            Ordering::Relaxed,
+        );
 
         self.shared
             .master_comp_enabled
@@ -761,9 +778,9 @@ impl AudioEngine {
     ) -> Result<()> {
         self.stop_playback();
 
-        let latency_comp_samples =
-            ((latency_comp_ms.max(0.0) as f64 / 1000.0) * PROJECT_SAMPLE_RATE as f64).round()
-                as usize;
+        let latency_comp_samples = ((latency_comp_ms.max(0.0) as f64 / 1000.0)
+            * PROJECT_SAMPLE_RATE as f64)
+            .round() as usize;
 
         {
             let mut cap = self.shared.active_capture.lock().unwrap();
@@ -1334,7 +1351,9 @@ fn render_stereo_frame(
 
             let (proc_global_l, proc_global_r) = if !fx_bypass {
                 let (mut l, mut r) = if reverb_settings.enabled && reverb_settings.mix > 0.0001 {
-                    let (wl, wr) = dsp.reverb.process_wet_only(global_l, global_r, reverb_settings);
+                    let (wl, wr) = dsp
+                        .reverb
+                        .process_wet_only(global_l, global_r, reverb_settings);
                     let wet = reverb_settings.mix.clamp(0.0, 0.75);
                     let dry_scale = 1.0 - wet * 0.30;
                     (
@@ -1659,7 +1678,10 @@ mod tests {
             TransportMode::Recording,
         );
         assert_eq!(local, TransportMode::Stopped);
-        assert_eq!(shared.mode.load(Ordering::Acquire), TransportMode::Stopped as u8);
+        assert_eq!(
+            shared.mode.load(Ordering::Acquire),
+            TransportMode::Stopped as u8
+        );
         assert!(!shared.capture_enabled.load(Ordering::Acquire));
 
         // Normal path still works.
@@ -1695,9 +1717,13 @@ mod tests {
         assert!(buf.iter().all(|&s| (s - expected).abs() < 1e-6));
 
         let mut buf16 = vec![0_i16; 512];
-        r.render(&mut buf16, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+        r.render(&mut buf16, |s| {
+            (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+        });
         assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
-        assert!(buf16.iter().all(|&s| s == (expected * i16::MAX as f32) as i16));
+        assert!(buf16
+            .iter()
+            .all(|&s| s == (expected * i16::MAX as f32) as i16));
 
         // Stopped => silence and the playhead stays put.
         shared

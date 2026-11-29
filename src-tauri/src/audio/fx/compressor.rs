@@ -126,6 +126,9 @@ mod tests {
             let _ = comp.process(s, cfg);
         }
         let gr = comp.last_gain_reduction_db();
-        assert!(gr > 3.0 && gr < 20.0, "expected noticeable GR in dB, got {gr}");
+        assert!(
+            gr > 3.0 && gr < 20.0,
+            "expected noticeable GR in dB, got {gr}"
+        );
     }
 }

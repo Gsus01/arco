@@ -162,8 +162,8 @@ pub fn compute_noise_profile(samples: &[f32], sample_rate: u32) -> Vec<f32> {
         }
         fft.process(&mut buf);
         let mut pow = Vec::with_capacity(NUM_BINS);
-        for k in 0..NUM_BINS {
-            pow.push(buf[k].norm_sqr());
+        for bin in buf.iter().take(NUM_BINS) {
+            pow.push(bin.norm_sqr());
         }
         frame_powers.push(pow);
         pos += HOP_SIZE;
@@ -260,11 +260,7 @@ fn estimate_auto_noise_profile(
 /// Frames are processed one at a time (no per-frame spectra kept in memory), so peak
 /// memory stays a few times the take size instead of an extra ~24 bytes per sample
 /// (~350 MB for a 5-minute take).
-pub fn denoise_audio(
-    samples: &[f32],
-    sample_rate: u32,
-    settings: &DenoiseSettings,
-) -> Vec<f32> {
+pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettings) -> Vec<f32> {
     if !settings.enabled || samples.is_empty() {
         return samples.to_vec();
     }
@@ -328,7 +324,14 @@ pub fn denoise_audio(
 
     for f in 0..num_frames {
         let start = f * HOP_SIZE;
-        forward_frame(fft_fwd.as_ref(), &padded, &window, start, &mut buf, &mut scratch);
+        forward_frame(
+            fft_fwd.as_ref(),
+            &padded,
+            &window,
+            start,
+            &mut buf,
+            &mut scratch,
+        );
 
         // 1. Raw oversubtracted Wiener gain per bin
         for k in 0..NUM_BINS {
@@ -358,8 +361,8 @@ pub fn denoise_audio(
 
         // Apply symmetric conjugate gain in place (bins 0..=N/2 are only read before the
         // mirrored upper half N/2+1..N is written) & inverse FFT
-        buf[0] = buf[0] * smooth_gain[0];
-        buf[FFT_SIZE / 2] = buf[FFT_SIZE / 2] * smooth_gain[FFT_SIZE / 2];
+        buf[0] *= smooth_gain[0];
+        buf[FFT_SIZE / 2] *= smooth_gain[FFT_SIZE / 2];
         for k in 1..(FFT_SIZE / 2) {
             let val = buf[k] * smooth_gain[k];
             buf[k] = val;
@@ -555,15 +558,14 @@ mod tests {
         result
     }
 
-
     #[test]
     fn streaming_denoiser_is_bit_identical_to_reference() {
         let sr = 48_000_usize;
         // ~3.2 s: quiet hiss, a loud tone burst and a decay, length not a multiple of HOP
         let mut signal = lcg_noise(sr * 3 + 1234, 0.015);
-        for i in sr..(sr * 2) {
+        for (i, sample) in signal.iter_mut().enumerate().take(sr * 2).skip(sr) {
             let t = (i - sr) as f32 / sr as f32;
-            signal[i] += 0.3 * (2.0 * PI * 523.25 * t).sin() + 0.1 * (2.0 * PI * 1046.5 * t).sin();
+            *sample += 0.3 * (2.0 * PI * 523.25 * t).sin() + 0.1 * (2.0 * PI * 1046.5 * t).sin();
         }
         let profile = compute_noise_profile(&lcg_noise(sr, 0.015), sr as u32);
 
@@ -584,7 +586,9 @@ mod tests {
             let old = denoise_audio_reference(&signal, sr as u32, &settings);
             assert_eq!(new.len(), old.len());
             assert!(
-                new.iter().zip(old.iter()).all(|(a, b)| a.to_bits() == b.to_bits()),
+                new.iter()
+                    .zip(old.iter())
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "streaming denoise diverged (hp={hp}, strength={strength})"
             );
         }
@@ -608,12 +612,12 @@ mod tests {
 
         // 1 second of silence+hiss followed by 1 second of sustained A4 (440 Hz) + harmonics + hiss
         let mut signal = lcg_noise(sr * 2, 0.02);
-        for i in sr..(sr * 2) {
+        for (i, sample) in signal.iter_mut().enumerate().take(sr * 2).skip(sr) {
             let t = (i - sr) as f32 / sr as f32;
             let violin = 0.28 * (2.0 * PI * 440.0 * t).sin()
                 + 0.16 * (2.0 * PI * 880.0 * t).sin()
                 + 0.10 * (2.0 * PI * 1320.0 * t).sin();
-            signal[i] += violin;
+            *sample += violin;
         }
 
         let settings = DenoiseSettings {

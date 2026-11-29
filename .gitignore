@@ -5,6 +5,11 @@ node_modules/
 dist/
 dist-ssr/
 
+# Test artifacts
+playwright-report/
+test-results/
+blob-report/
+
 # Rust / Tauri build
 src-tauri/target/
 src-tauri/gen/

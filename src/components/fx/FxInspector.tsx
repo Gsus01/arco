@@ -398,6 +398,9 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
   return (
     <aside
       className={`fx-inspector ${mode} ${pulsing ? "fx-pulse" : ""}`}
+      data-testid="fx-inspector"
+      data-mode={mode}
+      aria-label={targetTrack ? `FX de ${targetTrack.name}` : "FX globales"}
       style={panelStyle}
     >
       {/* Left edge vertical splitter when docked */}
@@ -424,7 +427,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
               style={{ backgroundColor: targetTrackColor }}
             />
           )}
-          <span className="fx-inspector-title">
+          <span className="fx-inspector-title" data-testid="fx-inspector-title">
             {targetTrack ? `FX · ${targetTrack.name}` : "FX · Global"}
           </span>
           {processingDenoise && (
@@ -438,6 +441,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {targetTrack && isCustomTrack && (
             <button
               className="fx-reset-track-btn"
+              data-testid="fx-reset-track-btn"
               onClick={() =>
                 onUpdateTrackFx(targetTrack.id, { resetAll: true })
               }
@@ -450,6 +454,17 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
 
           <button
             className={`fx-master-power ${powerColorClass}`}
+            data-testid="fx-master-power-btn"
+            aria-label={
+              targetTrack
+                ? isPowerOn
+                  ? `Desactivar FX de ${targetTrack.name}`
+                  : `Activar FX de ${targetTrack.name}`
+                : isPowerOn
+                ? "Desactivar FX globales"
+                : "Activar FX globales"
+            }
+            aria-pressed={isPowerOn}
             onClick={togglePower}
             title={
               targetTrack
@@ -466,6 +481,12 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
 
           <button
             className="icon-btn"
+            data-testid="fx-mode-toggle-btn"
+            aria-label={
+              mode === "floating"
+                ? "Anclar al lateral derecho"
+                : "Abrir como ventana flotante"
+            }
             onClick={() => onModeChange(mode === "floating" ? "docked" : "floating")}
             title={
               mode === "floating"
@@ -480,7 +501,13 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
             )}
           </button>
 
-          <button className="icon-btn" onClick={onClose} title="Cerrar (E)">
+          <button
+            className="icon-btn"
+            data-testid="fx-close-btn"
+            aria-label="Cerrar panel de FX"
+            onClick={onClose}
+            title="Cerrar (E)"
+          >
             <X size={15} />
           </button>
         </div>
@@ -492,6 +519,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {/* 1. Reverb */}
           <FxModuleCard
             title="Reverb de sala"
+            testId="fx-card-reverb"
             enabled={reverb.enabled}
             bypassed={cardsDimmed}
             onToggleEnabled={() =>
@@ -588,6 +616,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {/* 2. Noise Reduction */}
           <FxModuleCard
             title="Reducción de ruido"
+            testId="fx-card-denoise"
             enabled={denoise.enabled}
             bypassed={cardsDimmed}
             loading={processingDenoise}
@@ -678,6 +707,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {/* 3. 3-Band EQ */}
           <FxModuleCard
             title="Ecualizador"
+            testId="fx-card-eq"
             enabled={eq.enabled}
             bypassed={cardsDimmed}
             defaultOpen={eq.enabled}
@@ -766,6 +796,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
           {/* 4. Compressor */}
           <FxModuleCard
             title="Compresor"
+            testId="fx-card-compressor"
             enabled={comp.enabled}
             bypassed={cardsDimmed}
             defaultOpen={comp.enabled}

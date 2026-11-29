@@ -137,6 +137,8 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
       className={`track-row ${selected ? "selected" : ""} ${
         isRecordingThis ? "recording" : ""
       } ${trackHeightPx < 84 ? "compact" : ""}`}
+      data-testid="track-row"
+      data-track-id={track.id}
       style={{ height: trackHeightPx }}
       onClick={onSelect}
     >
@@ -151,6 +153,7 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
             <span className="track-index">{index + 1}</span>
             <input
               className="track-name-input"
+              data-testid="track-name-input"
               value={track.name}
               onChange={(e) => onUpdate({ name: e.target.value })}
               onClick={(e) => e.stopPropagation()}
@@ -160,6 +163,9 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
             <div className="track-toggles" onClick={(e) => e.stopPropagation()}>
               <button
                 className={`track-chip rec-chip ${isRecordingThis ? "active" : ""}`}
+                data-testid="track-record-btn"
+                aria-label={isRecordingThis ? `Parar grabación en ${track.name}` : `Grabar ${track.name}`}
+                aria-pressed={isRecordingThis}
                 onClick={() => {
                   onSelect();
                   onRecordToggle();
@@ -171,6 +177,9 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               </button>
               <button
                 className={`track-chip mute-chip ${track.muted ? "active" : ""}`}
+                data-testid="track-mute-btn"
+                aria-label={`Silenciar ${track.name}`}
+                aria-pressed={track.muted}
                 onClick={() => onUpdate({ muted: !track.muted })}
                 title="Silenciar (M)"
               >
@@ -178,6 +187,9 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               </button>
               <button
                 className={`track-chip solo-chip ${track.solo ? "active" : ""}`}
+                data-testid="track-solo-btn"
+                aria-label={`Solo ${track.name}`}
+                aria-pressed={track.solo}
                 onClick={() => onUpdate({ solo: !track.solo })}
                 title="Solo (S)"
               >
@@ -187,13 +199,16 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               <div className="track-menu-anchor" ref={menuRef}>
                 <button
                   className={`track-chip more-chip ${menuOpen ? "active" : ""}`}
+                  data-testid="track-more-btn"
+                  aria-label={`Opciones de ${track.name}`}
+                  aria-expanded={menuOpen}
                   onClick={() => setMenuOpen((v) => !v)}
                   title="Opciones de pista"
                 >
                   <MoreHorizontal size={13} />
                 </button>
                 {menuOpen && (
-                  <div className="popover-panel track-popover">
+                  <div className="popover-panel track-popover" data-testid="track-popover">
                     <div className="popover-section">
                       <div className="popover-row">
                         <span>Desfase (ms)</span>
@@ -261,6 +276,8 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               <input
                 type="range"
                 className="studio-fader"
+                data-testid="track-gain-slider"
+                aria-label={`Volumen de ${track.name}`}
                 min={0}
                 max={1.5}
                 step={0.01}
@@ -281,6 +298,8 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
             {track.takes.length > 0 ? (
               <select
                 className="take-pill-select"
+                data-testid="track-take-select"
+                aria-label={`Toma activa de ${track.name}`}
                 value={track.activeTakeId ?? ""}
                 onChange={(e) =>
                   onUpdate({
@@ -319,6 +338,13 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               <button
                 type="button"
                 className="track-fx-power"
+                data-testid="track-fx-power-btn"
+                aria-label={
+                  track.fx.bypass
+                    ? `Activar FX en ${track.name}`
+                    : `Desactivar FX en ${track.name}`
+                }
+                aria-pressed={!track.fx.bypass}
                 onClick={() => {
                   onSelect();
                   onToggleTrackFxBypass();
@@ -334,6 +360,10 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
               <button
                 type="button"
                 className="track-fx-label"
+                data-testid="track-fx-btn"
+                data-fx-state={fxState}
+                aria-label={`Abrir FX de ${track.name}`}
+                aria-pressed={isEditingFx}
                 onClick={() => {
                   onSelect();
                   onOpenTrackFx();
