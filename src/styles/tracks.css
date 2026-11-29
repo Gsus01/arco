@@ -334,3 +334,16 @@
   display: block;
   cursor: pointer;
 }
+
+.track-video-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  flex-shrink: 0;
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Circle, MoreHorizontal, Power, Trash2, Volume2 } from "lucide-react";
+import { Circle, MoreHorizontal, Power, Trash2, Video, Volume2 } from "lucide-react";
 import type { Project, Track } from "../types";
 import {
   describeTrackFx,
@@ -223,7 +223,7 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
       >
         {track.takes.map((t) => (
           <option key={t.id} value={t.id}>
-            {t.name} · {t.durationSecs.toFixed(1)}s
+            {t.name} · {t.durationSecs.toFixed(1)}s{t.videoFileName ? " · Vídeo" : ""}
           </option>
         ))}
       </select>
@@ -424,6 +424,16 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
 
               <div className="track-bottom-row" onClick={(e) => e.stopPropagation()}>
                 {takeSelect}
+
+                {activeTake?.videoFileName && (
+                  <span
+                    className="track-video-badge"
+                    data-testid="track-video-badge"
+                    title="Esta toma incluye vídeo"
+                  >
+                    <Video size={11} />
+                  </span>
+                )}
 
                 {Math.abs(track.offsetMs) >= 0.5 && (
                   <span

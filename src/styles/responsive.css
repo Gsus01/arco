@@ -416,10 +416,45 @@ input {
   }
 
   .mini-vu-bar {
-    width: 40px;
+    width: 34px;
+  }
+
+  .cb-right {
+    gap: 5px;
+  }
+
+  .cb-left {
+    gap: 6px;
+  }
+
+  .camera-split .metro-caret {
+    min-width: 28px;
+  }
+
+  .camera-pip-card {
+    width: 156px;
+    right: 10px;
+    bottom: 10px;
   }
 
   .status-path {
     font-size: 10.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  .export-tab-btn,
+  .export-choice-pill {
+    min-height: 44px;
+  }
+
+  .camera-pip-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .color-swatch {
+    width: 28px;
+    height: 28px;
   }
 }

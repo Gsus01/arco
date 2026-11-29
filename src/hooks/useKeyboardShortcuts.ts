@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ProjectSettingsPatch, TrackPatch } from "../api";
 import type { FxPanelMode } from "../components/fx/fxHelpers";
+import type { OpenPopover } from "../components/TopBar";
 import type { Project } from "../types";
 
 export interface KeyboardShortcutsConfig {
@@ -12,7 +13,7 @@ export interface KeyboardShortcutsConfig {
   setFxTarget: React.Dispatch<React.SetStateAction<"global" | string | null>>;
   lastFxTargetRef: React.RefObject<"global" | string>;
   fxPanelMode: FxPanelMode;
-  openPopover: "metronome" | "audio" | null;
+  openPopover: OpenPopover;
   closePopovers: () => void;
   isRecordingSession: boolean;
   project: Project | null;

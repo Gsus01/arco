@@ -8,6 +8,7 @@ import type {
   ExportProgressEvent,
   ExportSummary,
   FxProcessingEvent,
+  IndividualVideoExportSettings,
   Project,
   ProjectEntry,
   ReverbSettings,
@@ -16,13 +17,17 @@ import type {
   Track,
   TrackFxConfig,
   TransportMode,
+  VideoCollageSettings,
+  VideoExportSummary,
   WorkspaceState,
 } from "./types";
 import type {
   ArcoApi,
+  FinishVideoCaptureParams,
   ProjectSettingsPatch,
   TrackPatch,
 } from "./api";
+import { getCanvasSize } from "./utils/videoLayout";
 
 export type MockScenario =
   | "empty"
@@ -243,6 +248,11 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       durationSecs: 19.2,
       peaks: generateMusicalPeaks(11, 260),
       createdAt: now - 900,
+      videoFileName: null,
+      videoStartOffsetMs: 0,
+      videoWidth: null,
+      videoHeight: null,
+      videoMirrored: false,
     },
     {
       id: "take-1-2",
@@ -251,6 +261,11 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       durationSecs: 21.6,
       peaks: generateMusicalPeaks(17, 280),
       createdAt: now - 420,
+      videoFileName: "take-1-2.mp4",
+      videoStartOffsetMs: 140,
+      videoWidth: 1280,
+      videoHeight: 720,
+      videoMirrored: true,
     },
   ];
 
@@ -262,6 +277,11 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       durationSecs: 21.4,
       peaks: generateMusicalPeaks(23, 280),
       createdAt: now - 360,
+      videoFileName: "take-2-1.mp4",
+      videoStartOffsetMs: 125,
+      videoWidth: 1280,
+      videoHeight: 720,
+      videoMirrored: false,
     },
   ];
 
@@ -273,6 +293,11 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       durationSecs: 20.8,
       peaks: generateMusicalPeaks(31, 270),
       createdAt: now - 300,
+      videoFileName: "take-3-1.mp4",
+      videoStartOffsetMs: 110,
+      videoWidth: 1280,
+      videoHeight: 720,
+      videoMirrored: false,
     },
   ];
 
@@ -284,6 +309,11 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       durationSecs: 21.6,
       peaks: generateMusicalPeaks(43, 280),
       createdAt: now - 240,
+      videoFileName: "take-4-1.mp4",
+      videoStartOffsetMs: 130,
+      videoWidth: 1280,
+      videoHeight: 720,
+      videoMirrored: false,
     },
   ];
 
@@ -709,13 +739,17 @@ export function createMockBackend(
     },
 
     requestMicrophonePermission: async () => true,
+    requestCameraPermission: async () => true,
 
     shareFile: async () => {
       // The browser preview has no share sheet; treat it as delivered.
     },
 
-    saveToDownloads: async (path: string) =>
-      `Descargas/Arco/${path.split(/[\\/]/).pop() ?? "mezcla.wav"}`,
+    saveToDownloads: async (path: string, subDir?: string | null) => {
+      const name = path.split(/[\\/]/).pop() ?? "mezcla.wav";
+      const cleanSub = subDir?.trim();
+      return cleanSub ? `Descargas/Arco/${cleanSub}/${name}` : `Descargas/Arco/${name}`;
+    },
 
     updateProjectSettings: async (patch: ProjectSettingsPatch) => {
       if (patch.name !== undefined) project.name = patch.name;
@@ -1073,6 +1107,128 @@ export function createMockBackend(
       };
     },
 
+    exportVideoCollage: async (
+      outputPath: string | null,
+      settings: VideoCollageSettings
+    ): Promise<VideoExportSummary> => {
+      const anySolo = project.tracks.some((t) => t.solo);
+      const activeVideos = project.tracks.filter((t) => {
+        const audible = anySolo ? t.solo : !t.muted;
+        if (!audible || !t.activeTakeId) return false;
+        const take = t.takes.find((tk) => tk.id === t.activeTakeId);
+        return Boolean(take?.videoFileName);
+      });
+      if (activeVideos.length === 0) {
+        throw new Error("No hay pistas activas con vídeo para montar.");
+      }
+
+      const stages: ExportProgressEvent[] = [
+        { progress: 0.2, stage: "Mezclando audio maestro (MixChain)..." },
+        { progress: 0.55, stage: "Componiendo cuadrícula de vídeo..." },
+        { progress: 0.88, stage: "Codificando MP4 (H.264 + AAC)..." },
+      ];
+      for (const ev of stages) {
+        for (const cb of exportListeners) cb(ev);
+        await delay(55);
+      }
+
+      const durationSecs = activeVideos.reduce((max, tr) => {
+        const take = tr.takes.find((tk) => tk.id === tr.activeTakeId);
+        return Math.max(max, take?.durationSecs ?? 0);
+      }, 0);
+      const canvas = getCanvasSize(settings.aspectRatio);
+      const out =
+        outputPath ??
+        `/data/user/0/dev.arco.recorder/cache/exports/${fileSlug(project.name)}_video.mp4`;
+      return {
+        outputPath: out,
+        outputFiles: [out],
+        durationSecs,
+        tracksIncluded: activeVideos.length,
+        width: canvas.width,
+        height: canvas.height,
+      };
+    },
+
+    exportVideoIndividual: async (
+      outputDir: string | null,
+      settings: IndividualVideoExportSettings
+    ): Promise<VideoExportSummary> => {
+      const anySolo = project.tracks.some((t) => t.solo);
+      const activeVideos = project.tracks.filter((t) => {
+        const audible = anySolo ? t.solo : !t.muted;
+        if (!audible || !t.activeTakeId) return false;
+        const take = t.takes.find((tk) => tk.id === t.activeTakeId);
+        return Boolean(take?.videoFileName);
+      });
+      if (activeVideos.length === 0) {
+        throw new Error("No hay pistas activas con vídeo para exportar.");
+      }
+
+      const destDir =
+        outputDir ??
+        `/data/user/0/dev.arco.recorder/cache/exports/${fileSlug(project.name)}`;
+      const files: string[] = [];
+      let maxDuration = 0;
+
+      for (let i = 0; i < activeVideos.length; i++) {
+        const tr = activeVideos[i];
+        const take = tr.takes.find((tk) => tk.id === tr.activeTakeId);
+        maxDuration = Math.max(maxDuration, take?.durationSecs ?? 0);
+        const pct = (i + 1) / (activeVideos.length + (settings.includeMasterWav ? 1 : 0));
+        for (const cb of exportListeners) {
+          cb({
+            progress: pct * 0.92,
+            stage: `Exportando pista ${tr.name} (${i + 1}/${activeVideos.length})...`,
+          });
+        }
+        await delay(45);
+        files.push(`${destDir}/${String(i + 1).padStart(2, "0")}_${fileSlug(tr.name)}.mp4`);
+      }
+
+      if (settings.includeMasterWav) {
+        for (const cb of exportListeners) {
+          cb({ progress: 0.96, stage: "Guardando WAV estéreo master..." });
+        }
+        await delay(40);
+        files.push(`${destDir}/${fileSlug(project.name)}_master.wav`);
+      }
+
+      return {
+        outputPath: destDir,
+        outputFiles: files,
+        durationSecs: maxDuration,
+        tracksIncluded: activeVideos.length,
+        width: 1280,
+        height: 720,
+      };
+    },
+
+    beginVideoCapture: async (extension: "mp4" | "webm") =>
+      `mock-vid-${++idCounter}.${extension}`,
+
+    appendVideoChunk: async () => {
+      // No-op in memory mock backend
+    },
+
+    finishVideoCapture: async (params: FinishVideoCaptureParams) => {
+      const track = project.tracks.find((t) => t.id === params.trackId);
+      const take = track?.takes.find((tk) => tk.id === params.takeId);
+      if (take) {
+        const ext = params.captureId.endsWith(".webm") ? "webm" : "mp4";
+        take.videoFileName = `take_video_${take.id.slice(0, 8)}.${ext}`;
+        take.videoStartOffsetMs = params.videoStartOffsetMs;
+        take.videoWidth = params.width ?? 1280;
+        take.videoHeight = params.height ?? 720;
+        take.videoMirrored = params.mirrored;
+      }
+      return clone(project);
+    },
+
+    discardVideoCapture: async () => {
+      // No-op in memory mock backend
+    },
+
     revealInExplorer: async () => {
       // No-op in browser preview mode
     },
@@ -1086,6 +1242,11 @@ export function createMockBackend(
 
     pickExportWavPath: async (defaultName: string) =>
       `/Users/demo/ArcoProjects/Exports/${defaultName}`,
+
+    pickExportVideoPath: async (defaultName: string) =>
+      `/Users/demo/ArcoProjects/Exports/${defaultName}`,
+
+    pickExportDirectory: async () => "/Users/demo/ArcoProjects/Exports/Pistas",
 
     onTelemetry: async (cb) => {
       telemetryListeners.add(cb);

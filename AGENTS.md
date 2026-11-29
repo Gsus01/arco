@@ -34,7 +34,8 @@ flowchart TD
 ### Frontend (`src/`)
 - `src/App.tsx`: ensamblador ligero del workspace (conecta hooks, paneles, modales y estado de popovers).
 - `src/hooks/`: lógica desacoplada por responsabilidad:
-  - `useWorkspace.ts`: estado del proyecto, parches optimistas con control de secuencia contra carreras, acciones CRUD/transporte/FX.
+  - `useWorkspace.ts`: estado del proyecto, parches optimistas con control de secuencia contra carreras, acciones CRUD/transporte/FX y coordinación de grabación con cámara opcional.
+  - `useCamera.ts`: captura opcional de cámara de **solo vídeo (`audio: false`)** con selector de dispositivo/frontal/trasera, modo espejo, streaming de fragmentos a `takes/` vía `begin/append/finish/discard_video_capture` y cálculo del offset frente a `t = 0`.
   - `useTelemetry.ts`: suscripción a `arco:telemetry` (~30 fps) y `arco:fx-processing`, aislando valores transitorios en refs (`telemetryRef`) para evitar recrear listeners y callbacks.
   - `useTimelineViewport.ts`: zoom horizontal anclado al cursor (`Ctrl+Rueda`), scroll lateral (`Shift+Rueda`), `ResizeObserver` y redimensionado de cabeceras.
   - `useUiPreferences.ts`: preferencias persistidas (escala UI, ancho de cabeceras, altura de pistas, modo y geometría de FX).
@@ -45,7 +46,7 @@ flowchart TD
   - `src/platform/`: `tauriBackend.ts` (comandos/eventos IPC), `dialogs.ts` (diálogos de carpetas/WAV, solo escritorio), `capabilities.ts` (capacidades por plataforma detectadas por UA Android: librería de proyectos vs selectores de carpeta, compartir WAV, permiso de micrófono, atajos, escala UI, WASAPI RAW y modo FX por defecto) y `storage.ts` (persistencia segura en `localStorage`).
   - `src/mockBackend.ts`: backend interactivo en memoria para preview web y tests E2E/unitarios.
 - `src/types.ts` y `src/utils/format.ts`: tipos compartidos que espejan `#[serde(rename_all = "camelCase")]` de Rust y utilidades puras de formato.
-- `src/components/`: `TopBar`, `MetronomePopover`, `AudioSettingsPopover`, `TrackList`, `TrackRow`, `RecordingHud`, `StatusBar`, `WaveformCanvas`, `TimelineRuler`, `useLayeredCanvas`, `NumberStepper`, `PanKnob`, `ExportModal` (en Android exporta a la caché de la app y ofrece Compartir / Guardar en Descargas), `ProjectManagerModal` (gestor de proyectos integrado: listar, crear, abrir, renombrar, borrar), `CalibrationModal`, `ShortcutsModal`.
+- `src/components/`: `TopBar`, `MetronomePopover`, `AudioSettingsPopover`, `CameraPopover`, `CameraPreviewPip`, `TrackList`, `TrackRow`, `RecordingHud`, `StatusBar`, `WaveformCanvas`, `TimelineRuler`, `useLayeredCanvas`, `NumberStepper`, `PanKnob`, `ExportModal` (pestañas Audio WAV, Montaje MP4 con vista previa `VideoCollagePreview` y Pistas de vídeo individuales sincronizadas; en Android exporta a la caché de la app y ofrece Compartir / Guardar en Descargas), `ProjectManagerModal` (gestor de proyectos integrado: listar, crear, abrir, renombrar, borrar), `CalibrationModal`, `ShortcutsModal`.
 - `src/components/fx/`:
   - `FxInspector.tsx` + `fxHelpers.ts`: orquestador y helpers puros de estado FX (global / propio / desactivado).
   - `FxPanelContainer.tsx`: contenedor de presentación (`docked`, `floating` y `sheet`: bottom sheet táctil con pestañas Reverb / Ruido / EQ / Compresor) con drag/resize y medidor estéreo de salida.
@@ -59,7 +60,8 @@ flowchart TD
   - `mod.rs`: `AppState`, `AppStateInner`, `WorkspaceState`, `AppState::with_projects_root` (costura para almacenamiento móvil) y saneado `project_for_ui`.
   - `persistence.rs`: escritura coalescida y ordenada por secuencia de `project.json`.
   - `sync.rs`: caché de buffers raw y denoised con deduplicación en vuelo (`Condvar`), límite de memoria y sincronización con el motor RT.
-- `commands/`: handlers `#[tauri::command]` agrupados por dominio (`project.rs` incl. librería de proyectos, `tracks.rs`, `transport.rs`, `fx.rs`, `audio.rs`, `export.rs`, `mobile.rs` = puente Android: permiso de micrófono, compartir y Descargas vía el plugin Kotlin `ArcoPlugin`) y DTOs de parche en `mod.rs`.
+- `commands/`: handlers `#[tauri::command]` agrupados por dominio (`project.rs` incl. librería de proyectos, `tracks.rs`, `transport.rs`, `fx.rs`, `audio.rs`, `export.rs` incl. `export_video_collage` / `export_video_individual`, `video.rs` para streaming binario de clips a `takes/`, `mobile.rs` = puente Android: permisos de micrófono y cámara, compartir/Descargas WAV+MP4 y render hardware vía `ArcoPlugin`) y DTOs de parche en `mod.rs`.
+- `video/`: módulo puro de vídeo multipista (`layout.rs` para geometría par de celdas 1..6+ pistas × `9:16` / `16:9` / `1:1` / `4:5` y cálculo de alineación `compute_video_alignment`; `ffmpeg.rs` para construcción de `filter_complex`, resolución del *sidecar* `ffmpeg` y progreso en vivo `-progress pipe:1`).
 - `project/`:
   - `model.rs`: modelos de dominio (`Project`, `Track`, `Take`, `ExportSummary`), `pan_gains`, `effective_denoise`, mapeo a `MixTrack` y clamping compartido.
   - `storage.rs`: persistencia de `project.json`, WAV mono f32 / estéreo 24-bit y cálculo de picos.
@@ -80,6 +82,8 @@ npm run build        # Typecheck (tsc) + bundle de producción (vite build)
 npm run test         # Tests unitarios y de componentes (Vitest + Testing Library)
 npm run test:e2e     # Tests E2E en Playwright (desktop + móvil, arranca dev:web si no corre)
 npm run check        # Suite completa: tsc, vitest, cargo fmt --check, cargo clippy -D warnings, cargo test
+npm run fetch:ffmpeg # Descarga el sidecar estático de FFmpeg para el target de escritorio actual en src-tauri/binaries/ (git-ignored)
+npm run tauri:build:desktop # Empaqueta escritorio incluyendo el sidecar FFmpeg (tauri.sidecar.conf.json)
 ```
 
 En entorno limpio antes del primer `npm run test:e2e`:
@@ -133,9 +137,9 @@ adb logcat | grep -iE "arco|AAudio|AndroidRuntime"
 
 ### Proyecto Android versionado (`src-tauri/gen/android`)
 - Se versiona el proyecto Gradle generado por `tauri android init`: el `.gitignore` raíz ignora `src-tauri/gen/*` salvo `android/`, y el suyo propio excluye `build/`, `jniLibs`, `tauri.properties`, `keystore.properties`… No lo regeneres sin revisar el diff.
-- `AndroidManifest.xml`: `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `uses-feature` de micrófono/baja latencia y el `FileProvider` (`res/xml/file_paths.xml`, cubre `cacheDir`) que usa Compartir.
+- `AndroidManifest.xml`: `RECORD_AUDIO`, `CAMERA`, `MODIFY_AUDIO_SETTINGS`, `uses-feature` de micrófono/cámara/baja latencia y el `FileProvider` (`res/xml/file_paths.xml`, cubre `cacheDir`) que usa Compartir.
 - `MainActivity.kt`: edge-to-edge con iconos de sistema claros (la UI es oscura); las safe areas llegan al CSS vía `env(safe-area-inset-*)`.
-- `ArcoPlugin.kt` (plugin Tauri registrado desde `commands/mobile.rs`): alias de permiso `microphone` → `RECORD_AUDIO` (comando heredado `requestPermissions`), `shareFile` (`ACTION_SEND` + `FileProvider`) y `saveToDownloads` (`MediaStore` → `Descargas/Arco`, Android 10+).
+- `ArcoPlugin.kt` + `VideoExportEngine.kt` (plugin Tauri registrado desde `commands/mobile.rs`): alias de permisos `microphone` → `RECORD_AUDIO` y `camera` → `CAMERA` (comando heredado `requestPermissions`), `shareFile` (`ACTION_SEND` + `FileProvider` para `audio/wav` y `video/mp4`), `saveToDownloads` (`MediaStore` → `Descargas/Arco[/<Proyecto>]`, Android 10+) y `renderVideo` (composición/sincronización hardware nativa con `MediaExtractor` + `MediaCodec` + `EGL14/GLES20` + `MediaMuxer` sin incluir FFmpeg en el APK).
 - `app/build.gradle.kts`: firma release opcional leyendo `keystore.properties` (`keyAlias`, `password`, `storeFile`); el job `android` de `release.yml` lo genera desde los secretos `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` y `ANDROID_KEY_PASSWORD` (sin ellos, APK/AAB sin firmar como artefactos). Con un tag `v*`, `release.yml` publica una pre-release en borrador con nombres `Arco_<versión>_<Plataforma>[-setup].<ext>` (`Windows-x64`, `Windows-ARM64`, `macOS-AppleSilicon`, `Linux-x64`, `Android-universal.apk`, `Android-PlayStore.aab`).
 
 ### Audio y ciclo de vida

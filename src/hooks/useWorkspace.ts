@@ -52,6 +52,9 @@ interface UseWorkspaceOptions {
   telemetryRef: React.RefObject<TelemetrySnapshot>;
   lastLiveRecRef: React.MutableRefObject<SavingTakeState | null>;
   onBeforeRecordStart: () => void;
+  onStartVideoRecord?: () => Promise<void>;
+  onFinishVideoRecord?: (trackId: string, takeId: string) => Promise<Project | null>;
+  onDiscardVideoRecord?: () => Promise<void>;
   onProjectReset: () => void;
   onTrackDeleted: (trackId: string) => void;
 }
@@ -60,6 +63,9 @@ export function useWorkspace({
   telemetryRef,
   lastLiveRecRef,
   onBeforeRecordStart,
+  onStartVideoRecord,
+  onFinishVideoRecord,
+  onDiscardVideoRecord,
   onProjectReset,
   onTrackDeleted,
 }: UseWorkspaceOptions) {
@@ -91,6 +97,12 @@ export function useWorkspace({
 
   const onBeforeRecordStartRef = useRef(onBeforeRecordStart);
   onBeforeRecordStartRef.current = onBeforeRecordStart;
+  const onStartVideoRecordRef = useRef(onStartVideoRecord);
+  onStartVideoRecordRef.current = onStartVideoRecord;
+  const onFinishVideoRecordRef = useRef(onFinishVideoRecord);
+  onFinishVideoRecordRef.current = onFinishVideoRecord;
+  const onDiscardVideoRecordRef = useRef(onDiscardVideoRecord);
+  onDiscardVideoRecordRef.current = onDiscardVideoRecord;
   const onProjectResetRef = useRef(onProjectReset);
   onProjectResetRef.current = onProjectReset;
   const onTrackDeletedRef = useRef(onTrackDeleted);
@@ -389,16 +401,38 @@ export function useWorkspace({
 
       if (isRecordingActive()) {
         const snapshot = lastLiveRecRef.current;
+        const recTrackId =
+          telemetryRef.current.recordingTrackId ?? snapshot?.trackId ?? null;
         if (snapshot && telemetryRef.current.mode === "recording") {
           setSavingTake(snapshot);
         }
         try {
           const updated = await api.stopRecord(true);
-          setProject(updated);
+          let finalProject = updated;
+          const savedTakeId = recTrackId
+            ? updated.tracks.find((t) => t.id === recTrackId)?.activeTakeId ?? null
+            : null;
+          if (recTrackId && savedTakeId && onFinishVideoRecordRef.current) {
+            try {
+              const withVideo = await onFinishVideoRecordRef.current(
+                recTrackId,
+                savedTakeId
+              );
+              if (withVideo) finalProject = withVideo;
+            } catch (ve) {
+              flashStatus(`Toma de audio guardada; error guardando vídeo: ${ve}`);
+            }
+          } else if (onDiscardVideoRecordRef.current) {
+            await onDiscardVideoRecordRef.current();
+          }
+          setProject(finalProject);
           if (snapshot) {
             flashStatus("Toma guardada.");
           }
         } catch (e) {
+          if (onDiscardVideoRecordRef.current) {
+            await onDiscardVideoRecordRef.current().catch(() => {});
+          }
           flashStatus(`Error guardando toma: ${e}`);
         } finally {
           setSavingTake(null);
@@ -417,9 +451,15 @@ export function useWorkspace({
       onBeforeRecordStartRef.current();
       lastLiveRecRef.current = null;
       if (!(await ensureMicrophone())) return;
+      if (onStartVideoRecordRef.current) {
+        await onStartVideoRecordRef.current();
+      }
       try {
         await api.startRecord(target);
       } catch (e) {
+        if (onDiscardVideoRecordRef.current) {
+          await onDiscardVideoRecordRef.current().catch(() => {});
+        }
         flashStatus(`No se pudo iniciar la grabación: ${e}`);
       }
     },
@@ -431,6 +471,9 @@ export function useWorkspace({
     lastLiveRecRef.current = null;
     try {
       const updated = await api.stopRecord(false);
+      if (onDiscardVideoRecordRef.current) {
+        await onDiscardVideoRecordRef.current().catch(() => {});
+      }
       setProject(updated);
       flashStatus("Toma descartada.");
     } catch (e) {
@@ -589,6 +632,7 @@ export function useWorkspace({
     setSelectedTrackId,
     savingTake,
     statusMessage,
+    flashStatus,
     refreshDevices,
     updateProject,
     updateTrack,

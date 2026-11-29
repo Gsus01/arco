@@ -27,6 +27,11 @@ export interface Take {
   durationSecs: number;
   peaks: number[];
   createdAt: number;
+  videoFileName?: string | null;
+  videoStartOffsetMs?: number;
+  videoWidth?: number | null;
+  videoHeight?: number | null;
+  videoMirrored?: boolean;
 }
 
 export interface EqSettings {
@@ -171,4 +176,49 @@ export interface ProjectEntry {
   modifiedAt: number;
   trackCount: number;
   takeCount: number;
+}
+
+export type VideoAspectRatio = "9:16" | "16:9" | "1:1" | "4:5";
+
+export type VideoLayoutPreset =
+  | "auto"
+  | "single"
+  | "verticalStack"
+  | "horizontalSplit"
+  | "featuredTop"
+  | "grid";
+
+export interface VideoCollageSettings {
+  aspectRatio: VideoAspectRatio;
+  layout: VideoLayoutPreset;
+  trackOrder: string[];
+  borderWidth: number;
+  borderColor: string;
+  showLabels: boolean;
+  normalizeAudio: boolean;
+  fps: number;
+}
+
+export type IndividualAudioMode = "trackAudio" | "silent";
+
+export interface IndividualVideoExportSettings {
+  audioMode: IndividualAudioMode;
+  includeMasterWav: boolean;
+  normalizeAudio: boolean;
+  fps: number;
+}
+
+export interface VideoExportSummary {
+  outputPath: string;
+  outputFiles: string[];
+  durationSecs: number;
+  tracksIncluded: number;
+  width: number;
+  height: number;
+}
+
+export interface CameraDeviceInfo {
+  id: string;
+  label: string;
+  facing?: "user" | "environment";
 }
