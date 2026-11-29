@@ -94,30 +94,30 @@ pub fn extract_channel(frame: &[f32], mode: InputChannelMode) -> f32 {
     }
 }
 
+fn device_name(dev: &cpal::Device) -> Option<String> {
+    dev.description().ok().map(|d| d.name().to_string())
+}
+
 pub fn list_audio_devices() -> Result<AudioDeviceList> {
     let host = cpal::default_host();
 
-    let default_in_name = host
-        .default_input_device()
-        .and_then(|d| d.name().ok());
-    let default_out_name = host
-        .default_output_device()
-        .and_then(|d| d.name().ok());
+    let default_in_name = host.default_input_device().and_then(|d| device_name(&d));
+    let default_out_name = host.default_output_device().and_then(|d| device_name(&d));
 
     let mut inputs = Vec::new();
     if let Ok(devs) = host.input_devices() {
         for dev in devs {
-            if let Ok(name) = dev.name() {
-                if let Ok(cfg) = dev.default_input_config() {
-                    let is_default = default_in_name.as_deref() == Some(name.as_str());
-                    inputs.push(AudioDeviceInfo {
-                        id: name.clone(),
-                        name,
-                        channels: cfg.channels(),
-                        sample_rate: cfg.sample_rate().0,
-                        is_default,
-                    });
-                }
+            if let Some(name) = device_name(&dev)
+                && let Ok(cfg) = dev.default_input_config()
+            {
+                let is_default = default_in_name.as_deref() == Some(name.as_str());
+                inputs.push(AudioDeviceInfo {
+                    id: name.clone(),
+                    name,
+                    channels: cfg.channels(),
+                    sample_rate: cfg.sample_rate(),
+                    is_default,
+                });
             }
         }
     }
@@ -125,17 +125,17 @@ pub fn list_audio_devices() -> Result<AudioDeviceList> {
     let mut outputs = Vec::new();
     if let Ok(devs) = host.output_devices() {
         for dev in devs {
-            if let Ok(name) = dev.name() {
-                if let Ok(cfg) = dev.default_output_config() {
-                    let is_default = default_out_name.as_deref() == Some(name.as_str());
-                    outputs.push(AudioDeviceInfo {
-                        id: name.clone(),
-                        name,
-                        channels: cfg.channels(),
-                        sample_rate: cfg.sample_rate().0,
-                        is_default,
-                    });
-                }
+            if let Some(name) = device_name(&dev)
+                && let Ok(cfg) = dev.default_output_config()
+            {
+                let is_default = default_out_name.as_deref() == Some(name.as_str());
+                outputs.push(AudioDeviceInfo {
+                    id: name.clone(),
+                    name,
+                    channels: cfg.channels(),
+                    sample_rate: cfg.sample_rate(),
+                    is_default,
+                });
             }
         }
     }
@@ -145,12 +145,12 @@ pub fn list_audio_devices() -> Result<AudioDeviceList> {
 
 pub fn find_input_device(name: Option<&str>) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    if let Some(target) = name {
-        if let Ok(devs) = host.input_devices() {
-            for dev in devs {
-                if dev.name().ok().as_deref() == Some(target) {
-                    return Some(dev);
-                }
+    if let Some(target) = name
+        && let Ok(devs) = host.input_devices()
+    {
+        for dev in devs {
+            if device_name(&dev).as_deref() == Some(target) {
+                return Some(dev);
             }
         }
     }
@@ -159,12 +159,12 @@ pub fn find_input_device(name: Option<&str>) -> Option<cpal::Device> {
 
 pub fn find_output_device(name: Option<&str>) -> Option<cpal::Device> {
     let host = cpal::default_host();
-    if let Some(target) = name {
-        if let Ok(devs) = host.output_devices() {
-            for dev in devs {
-                if dev.name().ok().as_deref() == Some(target) {
-                    return Some(dev);
-                }
+    if let Some(target) = name
+        && let Ok(devs) = host.output_devices()
+    {
+        for dev in devs {
+            if device_name(&dev).as_deref() == Some(target) {
+                return Some(dev);
             }
         }
     }

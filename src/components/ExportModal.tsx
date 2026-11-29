@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { CheckCircle2, Download, FolderOpen, X } from "lucide-react";
-import { api } from "../api";
+import { CheckCircle2, Download, FolderOpen, Share2, X } from "lucide-react";
+import { api, platformCapabilities } from "../api";
 import type { ExportProgressEvent, ExportSummary, Project } from "../types";
 
 interface ExportModalProps {
@@ -18,13 +17,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
   });
   const [summary, setSummary] = useState<ExportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     api.onExportProgress((ev) => setProgress(ev)).then((fn) => {
-      unlisten = fn;
+      // Closed before `listen` resolved: detach immediately instead of leaking it.
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);
@@ -39,12 +43,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
     const defaultName = `${project.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/gi, "_")}_mix.wav`;
-    const dest = await save({
-      title: "Exportar mezcla estéreo",
-      defaultPath: defaultName,
-      filters: [{ name: "WAV", extensions: ["wav"] }],
-    });
-    if (typeof dest !== "string") return;
+    // Without a save dialog (Android) the backend writes to the app cache for sharing.
+    const dest = platformCapabilities.canPickDirectories
+      ? await api.pickExportWavPath(defaultName)
+      : null;
+    if (platformCapabilities.canPickDirectories && typeof dest !== "string") return;
 
     setExporting(true);
     setError(null);
@@ -70,7 +73,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
         if (!exporting) onClose();
       }}
     >
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        data-testid="export-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Exportar mezcla"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-title">
             <Download size={16} />
@@ -80,6 +90,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
             className="icon-btn"
             onClick={onClose}
             disabled={exporting}
+            aria-label="Cerrar"
             title="Cerrar"
           >
             <X size={16} />
@@ -152,7 +163,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
           {error && <div className="alert-error">{error}</div>}
 
           {summary && (
-            <div className="alert-success export-done-card">
+            <div className="alert-success export-done-card" data-testid="export-done-card">
               <CheckCircle2 size={17} style={{ flexShrink: 0 }} />
               <div className="export-done-info">
                 <div className="export-done-title">
@@ -162,6 +173,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
                 <div className="export-done-path" title={summary.outputPath}>
                   {summary.outputPath}
                 </div>
+                {savedNote && <div className="export-done-path">{savedNote}</div>}
               </div>
             </div>
           )}
@@ -170,13 +182,42 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
         <div className="modal-footer">
           {summary ? (
             <>
-              <button
-                className="btn-secondary"
-                onClick={() => api.revealInExplorer(summary.outputPath)}
-              >
-                <FolderOpen size={14} />
-                <span>Mostrar archivo</span>
-              </button>
+              {platformCapabilities.canShareFiles && (
+                <>
+                  <button
+                    className="btn-secondary"
+                    data-testid="export-save-downloads-btn"
+                    onClick={() =>
+                      api
+                        .saveToDownloads(summary.outputPath)
+                        .then((where) => setSavedNote(`Guardado en ${where}`))
+                        .catch((e) => setError(String(e)))
+                    }
+                  >
+                    <Download size={14} />
+                    <span>Guardar en Descargas</span>
+                  </button>
+                  <button
+                    className="btn-accent"
+                    data-testid="export-share-btn"
+                    onClick={() =>
+                      api.shareFile(summary.outputPath).catch((e) => setError(String(e)))
+                    }
+                  >
+                    <Share2 size={14} />
+                    <span>Compartir</span>
+                  </button>
+                </>
+              )}
+              {platformCapabilities.canRevealInExplorer && (
+                <button
+                  className="btn-secondary"
+                  onClick={() => api.revealInExplorer(summary.outputPath)}
+                >
+                  <FolderOpen size={14} />
+                  <span>Mostrar archivo</span>
+                </button>
+              )}
               <button className="btn-primary" onClick={onClose}>
                 Cerrar
               </button>
@@ -192,10 +233,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
               </button>
               <button
                 className="btn-accent"
+                data-testid="export-submit-btn"
                 onClick={handleExport}
                 disabled={exporting || activeCount === 0}
               >
-                {exporting ? "Exportando..." : "Exportar WAV..."}
+                {exporting
+                  ? "Exportando..."
+                  : platformCapabilities.canPickDirectories
+                  ? "Exportar WAV..."
+                  : "Exportar WAV"}
               </button>
             </>
           )}

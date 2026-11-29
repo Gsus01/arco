@@ -195,7 +195,12 @@ impl StereoReverb {
     /// Computes ONLY the stereo reverb wet reflection for an auxiliary send bus.
     /// Enables per-track `reverb_send` amounts feeding one cohesive shared hall!
     #[inline]
-    pub fn process_wet_only(&mut self, in_l: f32, in_r: f32, settings: ReverbSettings) -> (f32, f32) {
+    pub fn process_wet_only(
+        &mut self,
+        in_l: f32,
+        in_r: f32,
+        settings: ReverbSettings,
+    ) -> (f32, f32) {
         if !settings.enabled || settings.mix <= 0.0001 {
             return (0.0, 0.0);
         }
@@ -254,7 +259,11 @@ mod tests {
         };
         // Feed a short impulse burst
         for i in 0..480 {
-            let s = if i < 64 { (i as f32 * 0.2).sin() * 0.8 } else { 0.0 };
+            let s = if i < 64 {
+                (i as f32 * 0.2).sin() * 0.8
+            } else {
+                0.0
+            };
             let _ = rev.process_stereo(s, s, active);
         }
         // Measure tail energy between 80 ms and 200 ms

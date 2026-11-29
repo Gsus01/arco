@@ -9,6 +9,7 @@ interface FxModuleCardProps {
   loading?: boolean;
   defaultOpen?: boolean;
   bypassed?: boolean;
+  testId?: string;
   children: React.ReactNode;
 }
 
@@ -20,6 +21,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
   loading = false,
   defaultOpen = true,
   bypassed = false,
+  testId,
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
@@ -30,6 +32,8 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
       className={`fx-card ${enabled && !bypassed ? "active" : ""} ${
         bypassed ? "bypassed" : ""
       }`}
+      data-testid={testId}
+      aria-label={title}
     >
       <div className="fx-card-header" onClick={() => setOpen((v) => !v)}>
         <div className="fx-card-left">
@@ -37,6 +41,11 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
             <button
               type="button"
               className={`fx-power-btn ${enabled && !bypassed ? "on" : ""}`}
+              data-testid={testId ? `${testId}-power` : undefined}
+              aria-label={
+                enabled ? `Desactivar ${title}` : `Activar ${title}`
+              }
+              aria-pressed={enabled && !bypassed}
               disabled={bypassed}
               onClick={(e) => {
                 e.stopPropagation();

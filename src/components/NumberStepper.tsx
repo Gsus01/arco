@@ -67,7 +67,8 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
       const next = clampRound(valueRef.current + dir * delta, min, max, decimals);
       editingRef.current = false;
       setDraft(formatNum(next, decimals));
-      onChangeRef.current(next);
+      // Already at min/max: don't re-send the same value
+      if (Math.abs(next - valueRef.current) > 1e-9) onChangeRef.current(next);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -88,26 +89,69 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
     }
   };
 
-  const stepBy = (dir: number, useShift = false) => {
-    if (disabled) return;
+  const stepFrom = (base: number, dir: number, useShift = false) => {
     const delta = useShift ? (shiftStep ?? step * 5) : step;
-    const next = clampRound(value + dir * delta, min, max, decimals);
+    const next = clampRound(base + dir * delta, min, max, decimals);
     editingRef.current = false;
     setDraft(formatNum(next, decimals));
-    onChange(next);
+    if (Math.abs(next - base) > 1e-9) onChangeRef.current(next);
+    return next;
+  };
+
+  const stepBy = (dir: number, useShift = false) => {
+    if (!disabled) stepFrom(value, dir, useShift);
+  };
+
+  // Touch-friendly press-and-hold: one step on press, then auto-repeat until release.
+  const holdRef = useRef<{ timer: number | null; fromPointer: boolean }>({
+    timer: null,
+    fromPointer: false,
+  });
+  const stopHold = () => {
+    if (holdRef.current.timer !== null) window.clearTimeout(holdRef.current.timer);
+    holdRef.current.timer = null;
+  };
+  useEffect(() => stopHold, []);
+
+  const startHold = (dir: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (disabled || e.button !== 0) return;
+    holdRef.current.fromPointer = true;
+    let current = stepFrom(value, dir, e.shiftKey);
+    const repeat = (delayMs: number) => {
+      holdRef.current.timer = window.setTimeout(() => {
+        const next = stepFrom(current, dir);
+        if (next === current) return stopHold();
+        current = next;
+        repeat(70);
+      }, delayMs);
+    };
+    stopHold();
+    repeat(420);
+    window.addEventListener("pointerup", stopHold, { once: true });
+    window.addEventListener("pointercancel", stopHold, { once: true });
+  };
+
+  const handleStepClick = (dir: number, e: React.MouseEvent<HTMLButtonElement>) => {
+    // Pointer presses already stepped in `startHold`; keyboard activation lands here.
+    if (holdRef.current.fromPointer) {
+      holdRef.current.fromPointer = false;
+      return;
+    }
+    stepBy(dir, e.shiftKey);
   };
 
   return (
     <div
       className="num-stepper"
       ref={wrapRef}
-      title="Escribe un valor o usa la rueda del ratón"
+      title="Escribe un valor, mantén pulsado − / + o usa la rueda del ratón"
     >
       <button
         type="button"
         className="step-btn"
         disabled={disabled || value <= min}
-        onClick={(e) => stepBy(-1, e.shiftKey)}
+        onPointerDown={(e) => startHold(-1, e)}
+        onClick={(e) => handleStepClick(-1, e)}
         title={minusTitle ?? "Disminuir"}
       >
         −
@@ -155,7 +199,8 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
         type="button"
         className="step-btn"
         disabled={disabled || value >= max}
-        onClick={(e) => stepBy(1, e.shiftKey)}
+        onPointerDown={(e) => startHold(1, e)}
+        onClick={(e) => handleStepClick(1, e)}
         title={plusTitle ?? "Aumentar"}
       >
         +

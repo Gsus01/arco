@@ -8,46 +8,135 @@ on:
 
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows-latest
             args: --target x86_64-pc-windows-msvc
+            label: Windows-x64
           - platform: windows-11-arm
             args: --target aarch64-pc-windows-msvc
+            label: Windows-ARM64
           - platform: macos-latest
             args: --target aarch64-apple-darwin
-          - platform: ubuntu-22.04
+            label: macOS-AppleSilicon
+          - platform: ubuntu-24.04
             args: ""
+            label: Linux-x64
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf libasound2-dev
 
       - name: Install frontend dependencies
         run: npm ci
 
       - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: ${{ matrix.args }}
           tagName: v__VERSION__
           releaseName: "Arco v__VERSION__"
-          releaseBody: "Instaladores nativos para Windows (x64 y ARM64), macOS y Linux."
+          releaseBody: "Instaladores para Windows (x64 y ARM64), macOS (Apple Silicon), Linux (x64) y Android."
           releaseDraft: true
-          prerelease: false
+          prerelease: true
+          # e.g. Arco_0.2.0_Windows-ARM64-setup.exe, Arco_0.2.0_Linux-x64.AppImage
+          releaseAssetNamePattern: "[name]_[version]_${{ matrix.label }}[setup][ext]"
+
+  android:
+    name: Android (APK + AAB)
+    # Waits for the desktop jobs so the draft release already exists to attach to.
+    needs: build
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Optional: without these secrets the release APK/AAB are produced unsigned.
+      - name: Configure release signing
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        working-directory: src-tauri/gen/android
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/arco-release.jks"
+          {
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "password=$ANDROID_KEY_PASSWORD"
+            echo "storeFile=$RUNNER_TEMP/arco-release.jks"
+          } > keystore.properties
+
+      - name: Build Android APK + AAB
+        env:
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: npx tauri android build --apk --aab --target aarch64 armv7 x86_64
+
+      - name: Attach APK + AAB to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          out=src-tauri/gen/android/app/build/outputs
+          apk=$(ls $out/apk/universal/release/*.apk | head -n1)
+          [[ "$apk" == *unsigned* ]] && suffix="-unsigned" || suffix=""
+          cp "$apk" "Arco_${version}_Android-universal${suffix}.apk"
+          cp $out/bundle/universalRelease/*.aab "Arco_${version}_Android-PlayStore.aab"
+          gh release upload "$GITHUB_REF_NAME" Arco_${version}_Android-* --clobber
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arco-android
+          path: |
+            src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+          if-no-files-found: error

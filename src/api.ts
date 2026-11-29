@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { createMockBackend, isMockBackendEnabled } from "./mockBackend";
+import { tauriBackend } from "./platform/tauriBackend";
 import type {
   AudioConfig,
   AudioDeviceList,
@@ -10,10 +11,13 @@ import type {
   ExportSummary,
   FxProcessingEvent,
   Project,
+  ProjectEntry,
   ReverbSettings,
   TelemetrySnapshot,
   WorkspaceState,
 } from "./types";
+
+export { platformCapabilities, type PlatformCapabilities } from "./platform/capabilities";
 
 export interface DenoisePatch {
   enabled?: boolean;
@@ -58,59 +62,56 @@ export interface TrackPatch {
   fx?: TrackFxPatch;
 }
 
-export const api = {
-  getWorkspaceState: () => invoke<WorkspaceState>("get_workspace_state"),
-  setSelectedTrack: (trackId: string | null) =>
-    invoke<void>("set_selected_track", { trackId }),
-  listDevices: () => invoke<AudioDeviceList>("list_devices"),
-  setAudioConfig: (config: AudioConfig) =>
-    invoke<AudioConfig>("set_audio_config", { config }),
+export interface ArcoApi {
+  getWorkspaceState: () => Promise<WorkspaceState>;
+  setSelectedTrack: (trackId: string | null) => Promise<void>;
+  listDevices: () => Promise<AudioDeviceList>;
+  setAudioConfig: (config: AudioConfig) => Promise<AudioConfig>;
 
-  createProject: (directory: string, name: string) =>
-    invoke<WorkspaceState>("create_project", { directory, name }),
-  openProject: (directory: string) =>
-    invoke<WorkspaceState>("open_project", { directory }),
-  updateProjectSettings: (patch: ProjectSettingsPatch) =>
-    invoke<Project>("update_project_settings", { patch }),
-  captureNoiseProfile: (trackId?: string | null) =>
-    invoke<Project>("capture_noise_profile", { trackId: trackId ?? null }),
-  cancelNoiseCapture: () => invoke<void>("cancel_noise_capture"),
-  clearNoiseProfile: (trackId?: string | null) =>
-    invoke<Project>("clear_noise_profile", { trackId: trackId ?? null }),
+  createProject: (directory: string, name: string) => Promise<WorkspaceState>;
+  openProject: (directory: string) => Promise<WorkspaceState>;
+  // In-app project library (sub-folders of the app projects root; no folder picker needed).
+  listLibraryProjects: () => Promise<ProjectEntry[]>;
+  createLibraryProject: (name: string) => Promise<WorkspaceState>;
+  renameLibraryProject: (directory: string, name: string) => Promise<ProjectEntry[]>;
+  deleteLibraryProject: (directory: string) => Promise<ProjectEntry[]>;
+  updateProjectSettings: (patch: ProjectSettingsPatch) => Promise<Project>;
+  captureNoiseProfile: (trackId?: string | null) => Promise<Project>;
+  cancelNoiseCapture: () => Promise<void>;
+  clearNoiseProfile: (trackId?: string | null) => Promise<Project>;
 
-  addTrack: (name?: string) => invoke<Project>("add_track", { name: name ?? null }),
-  deleteTrack: (trackId: string) => invoke<Project>("delete_track", { trackId }),
-  updateTrack: (trackId: string, patch: TrackPatch) =>
-    invoke<Project>("update_track", { trackId, patch }),
-  deleteTake: (trackId: string, takeId: string) =>
-    invoke<Project>("delete_take", { trackId, takeId }),
+  addTrack: (name?: string) => Promise<Project>;
+  deleteTrack: (trackId: string) => Promise<Project>;
+  updateTrack: (trackId: string, patch: TrackPatch) => Promise<Project>;
+  deleteTake: (trackId: string, takeId: string) => Promise<Project>;
 
-  play: () => invoke<void>("transport_play"),
-  stop: () => invoke<void>("transport_stop"),
-  seek: (seconds: number) => invoke<void>("transport_seek", { seconds }),
-  startRecord: (trackId: string) =>
-    invoke<void>("transport_start_record", { trackId }),
-  stopRecord: (save: boolean) =>
-    invoke<Project>("transport_stop_record", { save }),
-  metronomePreviewStart: () => invoke<void>("metronome_preview_start"),
-  metronomePreviewStop: () => invoke<void>("metronome_preview_stop"),
-  resetInputClip: () => invoke<void>("reset_input_clip"),
+  play: () => Promise<void>;
+  stop: () => Promise<void>;
+  seek: (seconds: number) => Promise<void>;
+  startRecord: (trackId: string) => Promise<void>;
+  stopRecord: (save: boolean) => Promise<Project>;
+  metronomePreviewStart: () => Promise<void>;
+  metronomePreviewStop: () => Promise<void>;
+  resetInputClip: () => Promise<void>;
 
-  runLatencyCalibration: () =>
-    invoke<CalibrationResult>("run_latency_calibration"),
-  exportProjectWav: (outputPath: string, normalize: boolean) =>
-    invoke<ExportSummary>("export_project_wav", { outputPath, normalize }),
-  revealInExplorer: (path: string) =>
-    invoke<void>("reveal_in_explorer", { path }),
+  runLatencyCalibration: () => Promise<CalibrationResult>;
+  /** `outputPath: null` lets the backend pick an app-cache path (mobile, no save dialog). */
+  exportProjectWav: (outputPath: string | null, normalize: boolean) => Promise<ExportSummary>;
+  revealInExplorer: (path: string) => Promise<void>;
 
-  onTelemetry: (cb: (snap: TelemetrySnapshot) => void): Promise<UnlistenFn> =>
-    listen<TelemetrySnapshot>("arco:telemetry", (ev) => cb(ev.payload)),
-  onExportProgress: (
-    cb: (ev: ExportProgressEvent) => void
-  ): Promise<UnlistenFn> =>
-    listen<ExportProgressEvent>("arco:export-progress", (ev) => cb(ev.payload)),
-  onFxProcessing: (
-    cb: (ev: FxProcessingEvent) => void
-  ): Promise<UnlistenFn> =>
-    listen<FxProcessingEvent>("arco:fx-processing", (ev) => cb(ev.payload)),
-};
+  // Mobile platform services (Android); resolve trivially elsewhere.
+  requestMicrophonePermission: () => Promise<boolean>;
+  shareFile: (path: string) => Promise<void>;
+  saveToDownloads: (path: string) => Promise<string>;
+
+  pickProjectDirectory: (title: string) => Promise<string | null>;
+  pickExportWavPath: (defaultName: string) => Promise<string | null>;
+
+  onTelemetry: (cb: (snap: TelemetrySnapshot) => void) => Promise<UnlistenFn>;
+  onExportProgress: (cb: (ev: ExportProgressEvent) => void) => Promise<UnlistenFn>;
+  onFxProcessing: (cb: (ev: FxProcessingEvent) => void) => Promise<UnlistenFn>;
+}
+
+export const api: ArcoApi = isMockBackendEnabled()
+  ? createMockBackend()
+  : tauriBackend;

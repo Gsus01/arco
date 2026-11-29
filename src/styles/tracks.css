@@ -1,0 +1,336 @@
+/* =========================================================
+   Edge-to-Edge Docked Track Lanes + 3-State Track FX Split
+   ========================================================= */
+.track-row {
+  display: flex;
+  height: 98px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-seam);
+}
+
+.track-header-panel {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  width: var(--header-width);
+  flex-shrink: 0;
+  display: flex;
+  background: var(--bg-header);
+  border-right: 1px solid var(--border-seam);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  transition: background 0.1s;
+}
+
+.track-row.compact .track-header-inner {
+  padding: 4px 9px 4px 8px;
+  gap: 2px;
+}
+
+.track-row.selected .track-header-panel {
+  background: var(--bg-header-selected);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.track-row.recording .track-header-panel {
+  background: #2f2022;
+}
+
+.track-color-strip {
+  width: 4px;
+  flex-shrink: 0;
+}
+
+.track-header-inner {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px 7px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.track-top-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.track-index {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  width: 13px;
+  text-align: right;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.track-name-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.track-name-input:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.track-name-input:focus {
+  background: var(--bg-recessed);
+  border-color: var(--border-strong);
+  outline: none;
+}
+
+.track-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.track-chip {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: #1b1c1f;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.track-chip:hover:not(:disabled) {
+  background: var(--bg-control);
+  color: var(--text);
+}
+
+.rec-chip {
+  color: #f87171;
+}
+
+.rec-chip.active {
+  background: var(--rec);
+  border-color: var(--rec);
+  color: #fff;
+}
+
+.mute-chip.active {
+  background: var(--mute);
+  border-color: var(--mute);
+  color: #fff;
+}
+
+.solo-chip.active {
+  background: var(--solo);
+  border-color: var(--solo);
+  color: #18181b;
+}
+
+.more-chip.active {
+  background: var(--bg-control-hover);
+  color: var(--text);
+}
+
+/* Row 2: Precision Volume Fader + Rotary Pan Knob */
+.track-mixer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.fader-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fader-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.fader-readout {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  width: 44px;
+  text-align: right;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rotary Pan Knob */
+.pan-knob-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  cursor: ns-resize;
+}
+
+.pan-knob-svg {
+  display: block;
+}
+
+.pan-knob-val {
+  font-size: 10px;
+  color: var(--text-secondary);
+  width: 24px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row 3: Take Switcher */
+.track-bottom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.take-pill-select {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  background: #18181b;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.take-pill-select:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.no-takes-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.offset-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--pan);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Color-Coded 3-State Track FX Split Button (ALWAYS reads "FX")
+   Gray = Off · Violet = Global · Cyan = Custom */
+.track-fx-split {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: #18181b;
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: background 0.14s, border-color 0.14s, opacity 0.14s, box-shadow 0.14s;
+}
+
+.track-fx-split.editing {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.track-fx-power,
+.track-fx-label {
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.track-fx-power {
+  width: 19px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  opacity: 0.85;
+}
+
+.track-fx-power:hover {
+  background: rgba(255, 255, 255, 0.12);
+  opacity: 1;
+}
+
+.track-fx-label {
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.track-fx-label:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* State 1: FX OFF (muted gray) */
+.track-fx-split.fx-off {
+  background: #161619;
+  border-color: rgba(255, 255, 255, 0.06);
+  color: var(--text-dim);
+  opacity: 0.58;
+}
+
+.track-fx-split.fx-off:hover {
+  opacity: 0.85;
+}
+
+/* State 2a: Global FX (no global modules active yet — subtle violet hint) */
+.track-fx-split.fx-global-idle {
+  background: #1e1e24;
+  border-color: rgba(167, 139, 250, 0.22);
+  color: #c4b5fd;
+}
+
+/* State 2b: Global FX active (clear violet) */
+.track-fx-split.fx-global-on {
+  background: rgba(167, 139, 250, 0.18);
+  border-color: rgba(167, 139, 250, 0.5);
+  color: #ede9fe;
+}
+
+/* State 3: Custom per-track FX (clear cyan) */
+.track-fx-split.fx-custom {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
+}
+
+/* Right Timeline Lane */
+.track-lane {
+  position: relative;
+  flex: 1 0 auto;
+  height: 100%;
+  overflow: hidden;
+}
+
+.waveform-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+}

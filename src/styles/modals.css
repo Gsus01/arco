@@ -1,0 +1,373 @@
+/* =========================================================
+   Modals (Export, Calibration & Shortcuts)
+   ========================================================= */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 80;
+}
+
+.modal-card {
+  width: 460px;
+  max-width: 92vw;
+  background: #232428;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.65);
+}
+
+.shortcuts-card {
+  width: 500px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: #1d1e22;
+}
+
+.muted-text {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* Calibration modal */
+.cal-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.cal-current {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* Export modal progress & metadata */
+.export-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+}
+
+.export-meta-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.export-meta-label {
+  color: var(--text-dim);
+}
+
+.export-meta-val {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.export-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.export-pct {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.export-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.export-progress-fill {
+  height: 100%;
+  background: var(--pan);
+  transition: width 0.12s ease-out;
+}
+
+.export-progress-fill.done {
+  background: var(--play);
+}
+
+.export-done-card {
+  align-items: flex-start;
+}
+
+.export-done-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.export-done-title {
+  font-weight: 600;
+}
+
+.export-done-path {
+  font-size: 11px;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shortcuts modal layout */
+.shortcuts-body {
+  gap: 16px;
+}
+
+.shortcut-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.shortcut-item:last-child {
+  border-bottom: none;
+}
+
+.shortcut-desc {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.key-or {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* Project manager (in-app library; replaces folder pickers on Android) */
+.project-manager-card {
+  width: 520px;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.project-manager-card .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.project-create-row {
+  display: flex;
+  gap: 8px;
+}
+
+.project-create-input,
+.project-rename-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-recessed);
+  color: var(--text);
+  font-size: 13px;
+  user-select: text;
+}
+
+.project-create-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-list-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.project-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
+}
+
+.project-entry.current {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.project-entry-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.project-entry-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-entry-meta {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.project-current-badge {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-weight: 600;
+}
+
+.project-entry-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.project-action-btn {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.project-action-btn:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  color: var(--text);
+}
+
+.project-action-btn.primary {
+  color: var(--text);
+}
+
+.project-action-btn.danger.confirming {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: var(--rec);
+  color: #fecaca;
+}
+
+@media (pointer: coarse) {
+  .project-create-input,
+  .project-rename-input,
+  .project-action-btn {
+    min-height: 44px;
+    min-width: 44px;
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 520px) {
+  .project-entry {
+    flex-wrap: wrap;
+  }
+
+  .project-entry-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

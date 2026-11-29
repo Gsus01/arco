@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Circle, MoreHorizontal, Power, Trash2, Volume2 } from "lucide-react";
 import type { Project, Track } from "../types";
 import {
@@ -24,15 +25,17 @@ interface TrackRowProps {
   visibleDuration: number;
   laneWidthPx: number | null;
   trackHeightPx: number;
+  /** Phone layout: Rec/Mute/Solo/FX chips only; mixer + takes move to a bottom sheet. */
+  compact?: boolean;
   recordingDurationSecs: number;
   recordingPeaks: number[];
   bpm: number;
   beatsPerBar: number;
-  onSelect: () => void;
-  onOpenTrackFx: () => void;
-  onToggleTrackFxBypass: () => void;
-  onRecordToggle: () => void;
-  onUpdate: (patch: {
+  onSelect: (trackId: string) => void;
+  onOpenTrackFx: (trackId: string) => void;
+  onToggleTrackFxBypass: (trackId: string) => void;
+  onRecordToggle: (trackId: string) => void;
+  onUpdate: (trackId: string, patch: {
     name?: string;
     gain?: number;
     pan?: number;
@@ -41,10 +44,12 @@ interface TrackRowProps {
     offsetMs?: number;
     activeTakeId?: string | null;
   }) => void;
-  onDeleteTrack: () => void;
-  onDeleteTake: (takeId: string) => void;
+  onDeleteTrack: (trackId: string) => void;
+  onDeleteTake: (trackId: string, takeId: string) => void;
   onSeek: (secs: number) => void;
 }
+
+const NO_PEAKS: number[] = [];
 
 function gainToDbLabel(gain: number): string {
   if (gain <= 0.005) return "-∞";
@@ -53,7 +58,7 @@ function gainToDbLabel(gain: number): string {
   return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)} dB`;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+const TrackRowImpl: React.FC<TrackRowProps> = ({
   track,
   project,
   index,
@@ -67,22 +72,36 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   visibleDuration,
   laneWidthPx,
   trackHeightPx,
+  compact = false,
   recordingDurationSecs,
   recordingPeaks,
   bpm,
   beatsPerBar,
-  onSelect,
-  onOpenTrackFx,
-  onToggleTrackFxBypass,
-  onRecordToggle,
-  onUpdate,
-  onDeleteTrack,
-  onDeleteTake,
+  onSelect: onSelectTrack,
+  onOpenTrackFx: onOpenTrackFxFor,
+  onToggleTrackFxBypass: onToggleTrackFxBypassFor,
+  onRecordToggle: onRecordToggleFor,
+  onUpdate: onUpdateTrack,
+  onDeleteTrack: onDeleteTrackById,
+  onDeleteTake: onDeleteTakeOf,
   onSeek,
 }) => {
+  // Parent callbacks are stable and keyed by track id so React.memo can skip this row
+  // when only unrelated telemetry changes.
+  const trackId = track.id;
+  const onSelect = () => onSelectTrack(trackId);
+  const onOpenTrackFx = () => onOpenTrackFxFor(trackId);
+  const onToggleTrackFxBypass = () => onToggleTrackFxBypassFor(trackId);
+  const onRecordToggle = () => onRecordToggleFor(trackId);
+  const onUpdate = (patch: Parameters<TrackRowProps["onUpdate"]>[1]) =>
+    onUpdateTrack(trackId, patch);
+  const onDeleteTrack = () => onDeleteTrackById(trackId);
+  const onDeleteTake = (takeId: string) => onDeleteTakeOf(trackId, takeId);
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!menuOpen) {
@@ -90,7 +109,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       return;
     }
     const onOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(target) &&
+        !sheetRef.current?.contains(target)
+      ) {
         setMenuOpen(false);
       }
     };
@@ -118,25 +142,256 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       ? "fx-global-on"
       : "fx-global-idle";
 
+  const recChip = (
+    <button
+      className={`track-chip rec-chip ${isRecordingThis ? "active" : ""}`}
+      data-testid="track-record-btn"
+      aria-label={isRecordingThis ? `Parar grabación en ${track.name}` : `Grabar ${track.name}`}
+      aria-pressed={isRecordingThis}
+      onClick={() => {
+        onSelect();
+        onRecordToggle();
+      }}
+      disabled={anyRecording && !isRecordingThis}
+      title={isRecordingThis ? "Parar y guardar" : "Grabar (R)"}
+    >
+      <Circle size={9} fill="currentColor" />
+    </button>
+  );
+
+  const muteChip = (
+    <button
+      className={`track-chip mute-chip ${track.muted ? "active" : ""}`}
+      data-testid="track-mute-btn"
+      aria-label={`Silenciar ${track.name}`}
+      aria-pressed={track.muted}
+      onClick={() => onUpdate({ muted: !track.muted })}
+      title="Silenciar (M)"
+    >
+      M
+    </button>
+  );
+
+  const soloChip = (
+    <button
+      className={`track-chip solo-chip ${track.solo ? "active" : ""}`}
+      data-testid="track-solo-btn"
+      aria-label={`Solo ${track.name}`}
+      aria-pressed={track.solo}
+      onClick={() => onUpdate({ solo: !track.solo })}
+      title="Solo (S)"
+    >
+      S
+    </button>
+  );
+
+  const mixerControls = (
+    <>
+      <div className="fader-group" title={`Volumen: ${gainToDbLabel(track.gain)}`}>
+        <Volume2 size={12} className="fader-icon" />
+        <input
+          type="range"
+          className="studio-fader"
+          data-testid="track-gain-slider"
+          aria-label={`Volumen de ${track.name}`}
+          min={0}
+          max={1.5}
+          step={0.01}
+          value={track.gain}
+          onDoubleClick={() => onUpdate({ gain: 0.85 })}
+          onChange={(e) => onUpdate({ gain: parseFloat(e.target.value) })}
+        />
+        <span className="fader-readout">{gainToDbLabel(track.gain)}</span>
+      </div>
+
+      <PanKnob value={track.pan} onChange={(pan) => onUpdate({ pan })} />
+    </>
+  );
+
+  const takeSelect =
+    track.takes.length > 0 ? (
+      <select
+        className="take-pill-select"
+        data-testid="track-take-select"
+        aria-label={`Toma activa de ${track.name}`}
+        value={track.activeTakeId ?? ""}
+        onChange={(e) =>
+          onUpdate({
+            activeTakeId: e.target.value === "" ? null : e.target.value,
+          })
+        }
+      >
+        {track.takes.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name} · {t.durationSecs.toFixed(1)}s
+          </option>
+        ))}
+      </select>
+    ) : (
+      <span className="no-takes-hint">Sin tomas</span>
+    );
+
+  // Color-coded 3-state FX button: ALWAYS reads "FX"
+  const fxSplit = (
+    <div
+      className={`track-fx-split ${fxVisualClass} ${isEditingFx ? "editing" : ""}`}
+      title={fxTooltip}
+    >
+      <button
+        type="button"
+        className="track-fx-power"
+        data-testid="track-fx-power-btn"
+        aria-label={
+          track.fx.bypass ? `Activar FX en ${track.name}` : `Desactivar FX en ${track.name}`
+        }
+        aria-pressed={!track.fx.bypass}
+        onClick={() => {
+          onSelect();
+          onToggleTrackFxBypass();
+        }}
+        title={
+          track.fx.bypass ? `Activar FX en ${track.name}` : `Desactivar FX en ${track.name}`
+        }
+      >
+        <Power size={9.5} />
+      </button>
+      <button
+        type="button"
+        className="track-fx-label"
+        data-testid="track-fx-btn"
+        data-fx-state={fxState}
+        aria-label={`Abrir FX de ${track.name}`}
+        aria-pressed={isEditingFx}
+        onClick={() => {
+          onSelect();
+          onOpenTrackFx();
+        }}
+      >
+        FX
+      </button>
+    </div>
+  );
+
+  const menuSections = (
+    <>
+      {compact && (
+        <div className="popover-section track-sheet-mixer">
+          <div className="popover-title">{track.name}</div>
+          <div className="track-mixer-row">{mixerControls}</div>
+          {takeSelect}
+        </div>
+      )}
+      <div className="popover-section">
+        <div className="popover-row">
+          <span>Desfase (ms)</span>
+          <NumberStepper
+            value={Math.round(track.offsetMs)}
+            min={-150}
+            max={150}
+            step={1}
+            shiftStep={5}
+            ariaLabel="Desfase en milisegundos"
+            minusTitle="Adelantar 1 ms"
+            plusTitle="Atrasar 1 ms"
+            onChange={(offsetMs) => onUpdate({ offsetMs })}
+          />
+        </div>
+        <div className="popover-hint">
+          Alineación fina de la pista (+ atrasa, − adelanta).
+        </div>
+      </div>
+
+      {activeTake && (
+        <button
+          className="popover-action-btn"
+          disabled={anyRecording}
+          onClick={() => {
+            onDeleteTake(activeTake.id);
+            setMenuOpen(false);
+          }}
+        >
+          <Trash2 size={13} />
+          <span>Borrar {activeTake.name}</span>
+        </button>
+      )}
+
+      <button
+        className={`popover-action-btn danger ${confirmDelete ? "confirming" : ""}`}
+        disabled={anyRecording}
+        onClick={() => {
+          if (track.takes.length > 0 && !confirmDelete) {
+            setConfirmDelete(true);
+            return;
+          }
+          setMenuOpen(false);
+          onDeleteTrack();
+        }}
+      >
+        <Trash2 size={13} />
+        <span>
+          {confirmDelete ? "¿Seguro? Pulsa de nuevo para eliminar" : "Eliminar pista"}
+        </span>
+      </button>
+    </>
+  );
+
+  const moreMenu = (
+    <div className="track-menu-anchor" ref={menuRef}>
+      <button
+        className={`track-chip more-chip ${menuOpen ? "active" : ""}`}
+        data-testid="track-more-btn"
+        aria-label={`Opciones de ${track.name}`}
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((v) => !v)}
+        title="Opciones de pista"
+      >
+        <MoreHorizontal size={13} />
+      </button>
+      {menuOpen &&
+        (compact ? (
+          // Bottom sheet in a portal: escapes the sticky header's stacking context.
+          createPortal(
+            <div className="track-sheet-backdrop" onClick={() => setMenuOpen(false)}>
+              <div
+                className="popover-panel track-popover track-sheet"
+                data-testid="track-popover"
+                ref={sheetRef}
+                role="dialog"
+                aria-label={`Opciones de ${track.name}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {menuSections}
+              </div>
+            </div>,
+            document.body
+          )
+        ) : (
+          <div className="popover-panel track-popover" data-testid="track-popover">
+            {menuSections}
+          </div>
+        ))}
+    </div>
+  );
+
   return (
     <div
       className={`track-row ${selected ? "selected" : ""} ${
         isRecordingThis ? "recording" : ""
       } ${trackHeightPx < 84 ? "compact" : ""}`}
+      data-testid="track-row"
+      data-track-id={track.id}
       style={{ height: trackHeightPx }}
       onClick={onSelect}
     >
       <div className="track-header-panel">
-        <div
-          className="track-color-strip"
-          style={{ backgroundColor: accentColor }}
-        />
+        <div className="track-color-strip" style={{ backgroundColor: accentColor }} />
 
         <div className="track-header-inner">
           <div className="track-top-row">
             <span className="track-index">{index + 1}</span>
             <input
               className="track-name-input"
+              data-testid="track-name-input"
               value={track.name}
               onChange={(e) => onUpdate({ name: e.target.value })}
               onClick={(e) => e.stopPropagation()}
@@ -144,191 +399,47 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             />
 
             <div className="track-toggles" onClick={(e) => e.stopPropagation()}>
-              <button
-                className={`track-chip rec-chip ${isRecordingThis ? "active" : ""}`}
-                onClick={() => {
-                  onSelect();
-                  onRecordToggle();
-                }}
-                disabled={anyRecording && !isRecordingThis}
-                title={isRecordingThis ? "Parar y guardar" : "Grabar (R)"}
-              >
-                <Circle size={9} fill="currentColor" />
-              </button>
-              <button
-                className={`track-chip mute-chip ${track.muted ? "active" : ""}`}
-                onClick={() => onUpdate({ muted: !track.muted })}
-                title="Silenciar (M)"
-              >
-                M
-              </button>
-              <button
-                className={`track-chip solo-chip ${track.solo ? "active" : ""}`}
-                onClick={() => onUpdate({ solo: !track.solo })}
-                title="Solo (S)"
-              >
-                S
-              </button>
-
-              <div className="track-menu-anchor" ref={menuRef}>
-                <button
-                  className={`track-chip more-chip ${menuOpen ? "active" : ""}`}
-                  onClick={() => setMenuOpen((v) => !v)}
-                  title="Opciones de pista"
-                >
-                  <MoreHorizontal size={13} />
-                </button>
-                {menuOpen && (
-                  <div className="popover-panel track-popover">
-                    <div className="popover-section">
-                      <div className="popover-row">
-                        <span>Desfase (ms)</span>
-                        <NumberStepper
-                          value={Math.round(track.offsetMs)}
-                          min={-150}
-                          max={150}
-                          step={1}
-                          shiftStep={5}
-                          ariaLabel="Desfase en milisegundos"
-                          minusTitle="Adelantar 1 ms"
-                          plusTitle="Atrasar 1 ms"
-                          onChange={(offsetMs) => onUpdate({ offsetMs })}
-                        />
-                      </div>
-                      <div className="popover-hint">
-                        Alineación fina de la pista (+ atrasa, − adelanta).
-                      </div>
-                    </div>
-
-                    {activeTake && (
-                      <button
-                        className="popover-action-btn"
-                        disabled={anyRecording}
-                        onClick={() => {
-                          onDeleteTake(activeTake.id);
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <Trash2 size={13} />
-                        <span>Borrar {activeTake.name}</span>
-                      </button>
-                    )}
-
-                    <button
-                      className={`popover-action-btn danger ${
-                        confirmDelete ? "confirming" : ""
-                      }`}
-                      disabled={anyRecording}
-                      onClick={() => {
-                        if (track.takes.length > 0 && !confirmDelete) {
-                          setConfirmDelete(true);
-                          return;
-                        }
-                        setMenuOpen(false);
-                        onDeleteTrack();
-                      }}
-                    >
-                      <Trash2 size={13} />
-                      <span>
-                        {confirmDelete
-                          ? "¿Seguro? Pulsa de nuevo para eliminar"
-                          : "Eliminar pista"}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
+              {!compact && recChip}
+              {!compact && muteChip}
+              {!compact && soloChip}
+              {moreMenu}
             </div>
           </div>
 
-          <div className="track-mixer-row" onClick={(e) => e.stopPropagation()}>
-            <div className="fader-group" title={`Volumen: ${gainToDbLabel(track.gain)}`}>
-              <Volume2 size={12} className="fader-icon" />
-              <input
-                type="range"
-                className="studio-fader"
-                min={0}
-                max={1.5}
-                step={0.01}
-                value={track.gain}
-                onDoubleClick={() => onUpdate({ gain: 0.85 })}
-                onChange={(e) => onUpdate({ gain: parseFloat(e.target.value) })}
-              />
-              <span className="fader-readout">{gainToDbLabel(track.gain)}</span>
-            </div>
-
-            <PanKnob
-              value={track.pan}
-              onChange={(pan) => onUpdate({ pan })}
-            />
-          </div>
-
-          <div className="track-bottom-row" onClick={(e) => e.stopPropagation()}>
-            {track.takes.length > 0 ? (
-              <select
-                className="take-pill-select"
-                value={track.activeTakeId ?? ""}
-                onChange={(e) =>
-                  onUpdate({
-                    activeTakeId: e.target.value === "" ? null : e.target.value,
-                  })
-                }
-              >
-                {track.takes.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} · {t.durationSecs.toFixed(1)}s
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="no-takes-hint">Sin tomas</span>
-            )}
-
-            {Math.abs(track.offsetMs) >= 0.5 && (
-              <span
-                className="offset-badge"
-                onClick={() => setMenuOpen(true)}
-                title="Desfase activo"
-              >
-                {track.offsetMs > 0 ? "+" : ""}
-                {Math.round(track.offsetMs)}ms
-              </span>
-            )}
-
-            {/* Color-coded 3-state FX button: ALWAYS reads "FX" */}
+          {compact ? (
             <div
-              className={`track-fx-split ${fxVisualClass} ${
-                isEditingFx ? "editing" : ""
-              }`}
-              title={fxTooltip}
+              className="track-bottom-row track-chip-row"
+              onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                className="track-fx-power"
-                onClick={() => {
-                  onSelect();
-                  onToggleTrackFxBypass();
-                }}
-                title={
-                  track.fx.bypass
-                    ? `Activar FX en ${track.name}`
-                    : `Desactivar FX en ${track.name}`
-                }
-              >
-                <Power size={9.5} />
-              </button>
-              <button
-                type="button"
-                className="track-fx-label"
-                onClick={() => {
-                  onSelect();
-                  onOpenTrackFx();
-                }}
-              >
-                FX
-              </button>
+              {recChip}
+              {muteChip}
+              {soloChip}
+              {fxSplit}
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="track-mixer-row" onClick={(e) => e.stopPropagation()}>
+                {mixerControls}
+              </div>
+
+              <div className="track-bottom-row" onClick={(e) => e.stopPropagation()}>
+                {takeSelect}
+
+                {Math.abs(track.offsetMs) >= 0.5 && (
+                  <span
+                    className="offset-badge"
+                    onClick={() => setMenuOpen(true)}
+                    title="Desfase activo"
+                  >
+                    {track.offsetMs > 0 ? "+" : ""}
+                    {Math.round(track.offsetMs)}ms
+                  </span>
+                )}
+
+                {fxSplit}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -337,11 +448,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         style={laneWidthPx ? { width: laneWidthPx, minWidth: laneWidthPx } : undefined}
       >
         <WaveformCanvas
-          peaks={activeTake?.peaks ?? []}
+          peaks={activeTake?.peaks ?? NO_PEAKS}
           takeLabel={
-            activeTake
-              ? `${activeTake.name} · ${activeTake.durationSecs.toFixed(1)}s`
-              : null
+            activeTake ? `${activeTake.name} · ${activeTake.durationSecs.toFixed(1)}s` : null
           }
           takeDurationSecs={activeTake?.durationSecs ?? 0}
           visibleDuration={visibleDuration}
@@ -361,3 +470,5 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     </div>
   );
 };
+
+export const TrackRow = React.memo(TrackRowImpl);

@@ -163,3 +163,12 @@ export interface ExportProgressEvent {
 export interface FxProcessingEvent {
   busy: boolean;
 }
+
+/** Entry of the in-app project library (`list_library_projects`). */
+export interface ProjectEntry {
+  name: string;
+  directory: string;
+  modifiedAt: number;
+  trackCount: number;
+  takeCount: number;
+}
