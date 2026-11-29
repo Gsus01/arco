@@ -1,4 +1,5 @@
 import React, { useRef } from "react";
+import { drawTimelineGrid, drawTimelinePlayhead, seekTimelineAt } from "./timelineCanvas";
 import { useLayeredCanvas } from "./useLayeredCanvas";
 
 interface WaveformCanvasProps {
@@ -49,47 +50,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   useLayeredCanvas(
     canvasRef,
     (ctx, w, h) => {
-      // Alternating bar background shading
-      ctx.fillStyle = "#161618";
-      ctx.fillRect(0, 0, w, h);
-
-      const secPerBeat = 60 / Math.max(20, bpm);
-      const secPerBar = secPerBeat * Math.max(1, beatsPerBar);
-      const pxPerBar = (secPerBar / visibleDuration) * w;
-
-      let barIdx = 0;
-      for (let t = 0; t <= visibleDuration; t += secPerBar) {
-        const x = (t / visibleDuration) * w;
-        const barW = (secPerBar / visibleDuration) * w;
-        if (barIdx % 2 === 1) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.015)";
-          ctx.fillRect(x, 0, barW, h);
-        }
-        ctx.strokeStyle =
-          barIdx % 4 === 0
-            ? "rgba(255, 255, 255, 0.075)"
-            : "rgba(255, 255, 255, 0.032)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(Math.round(x) + 0.5, 0);
-        ctx.lineTo(Math.round(x) + 0.5, h);
-        ctx.stroke();
-
-        // Subtle beat subdivisions when zoomed in
-        if (pxPerBar >= 90) {
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.018)";
-          for (let b = 1; b < beatsPerBar; b++) {
-            const bx = Math.round(((t + b * secPerBeat) / visibleDuration) * w) + 0.5;
-            if (bx > w) break;
-            ctx.beginPath();
-            ctx.moveTo(bx, 0);
-            ctx.lineTo(bx, h);
-            ctx.stroke();
-          }
-        }
-
-        barIdx++;
-      }
+      drawTimelineGrid(ctx, w, h, visibleDuration, bpm, beatsPerBar);
 
       // Active audio region
       if (peaks.length > 0 && takeDurationSecs > 0 && !isRecording && !isSaving) {
@@ -213,7 +174,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         ctx.roundRect(0.5, ry + 0.5, recW, rh - 1, 4);
         ctx.stroke();
       }
-
     },
     [
       peaks,
@@ -231,26 +191,14 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       muted,
     ],
     (ctx, w, h) => {
-      // Continuous playhead hairline
-      if (playheadSecs >= 0) {
-        const px = Math.round((playheadSecs / visibleDuration) * w) + 0.5;
-        ctx.strokeStyle = isRecording ? "#ef4444" : "rgba(244, 244, 245, 0.9)";
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        ctx.moveTo(px, 0);
-        ctx.lineTo(px, h);
-        ctx.stroke();
-      }
+      drawTimelinePlayhead(ctx, w, h, visibleDuration, playheadSecs, isRecording);
     },
     [playheadSecs, visibleDuration, isRecording]
   );
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (isRecording) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onSeek(ratio * visibleDuration);
+    seekTimelineAt(e.clientX, e.currentTarget, visibleDuration, onSeek);
   };
 
   return (
