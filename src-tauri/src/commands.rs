@@ -7,20 +7,20 @@ use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
-use crate::audio::calibration::{run_loopback_calibration, CalibrationResult};
+use crate::audio::calibration::{CalibrationResult, run_loopback_calibration};
 use crate::audio::denoise::{
-    compute_noise_profile, denoise_audio, summarize_noise_profile, DenoiseSettings,
+    DenoiseSettings, compute_noise_profile, denoise_audio, summarize_noise_profile,
 };
 use crate::audio::engine::{AudioEngine, LoadedTrack, TelemetrySnapshot};
+use crate::audio::fx::TrackFxConfig;
 use crate::audio::fx::compressor::CompressorSettings;
 use crate::audio::fx::eq::EqSettings;
-use crate::audio::fx::TrackFxConfig;
 use crate::audio::reverb::ReverbSettings;
-use crate::audio::{list_audio_devices, AudioConfig, AudioDeviceList};
+use crate::audio::{AudioConfig, AudioDeviceList, list_audio_devices};
 use crate::project::{
-    default_project, default_projects_root, ensure_project_dir, export_mixdown_with_progress,
-    load_project, now_unix_secs, pan_gains, project_json_path, read_wav_mono, save_project,
-    takes_dir, ExportSummary, Project, Track, PROJECT_SAMPLE_RATE,
+    ExportSummary, PROJECT_SAMPLE_RATE, Project, Track, default_project, default_projects_root,
+    ensure_project_dir, export_mixdown_with_progress, load_project, now_unix_secs, pan_gains,
+    project_json_path, read_wav_mono, save_project, takes_dir,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,11 +150,12 @@ impl AppStateInner {
             .disk_writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((last_dir, last_seq)) = last.as_ref() {
-            if last_dir.as_path() == dir && seq <= *last_seq {
-                // A newer snapshot of this project is already on disk.
-                return Ok(());
-            }
+        if let Some((last_dir, last_seq)) = last.as_ref()
+            && last_dir.as_path() == dir
+            && seq <= *last_seq
+        {
+            // A newer snapshot of this project is already on disk.
+            return Ok(());
         }
         save_project(dir, p)?;
         *last = Some((dir.to_path_buf(), seq));
@@ -222,10 +223,10 @@ impl AppStateInner {
             } else {
                 raw.get(take_id)
             };
-            if let Some(buf) = buf {
-                if !buf.is_empty() {
-                    ready.insert(take_id.clone(), Arc::clone(buf));
-                }
+            if let Some(buf) = buf
+                && !buf.is_empty()
+            {
+                ready.insert(take_id.clone(), Arc::clone(buf));
             }
         }
         ready

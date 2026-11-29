@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-use crate::audio::denoise::{denoise_audio, DenoiseSettings};
+use crate::audio::denoise::{DenoiseSettings, denoise_audio};
+use crate::audio::fx::TrackFxConfig;
 use crate::audio::fx::compressor::{CompressorSettings, SoftCompressor};
 use crate::audio::fx::eq::{EqSettings, ThreeBandEq};
-use crate::audio::fx::TrackFxConfig;
 use crate::audio::resample_linear;
 use crate::audio::reverb::{ReverbSettings, StereoReverb};
 
@@ -181,11 +181,11 @@ pub fn load_project(dir: &Path) -> Result<Project> {
         for take in &mut track.takes {
             if take.peaks.is_empty() {
                 let wav_path = takes_dir(dir).join(&take.file_name);
-                if wav_path.exists() {
-                    if let Ok(samples) = read_wav_mono(&wav_path, project.sample_rate) {
-                        take.duration_secs = samples.len() as f64 / project.sample_rate as f64;
-                        take.peaks = compute_peaks(&samples, WAVEFORM_BUCKETS);
-                    }
+                if wav_path.exists()
+                    && let Ok(samples) = read_wav_mono(&wav_path, project.sample_rate)
+                {
+                    take.duration_secs = samples.len() as f64 / project.sample_rate as f64;
+                    take.peaks = compute_peaks(&samples, WAVEFORM_BUCKETS);
                 }
             }
         }

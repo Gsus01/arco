@@ -1,11 +1,11 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::SampleFormat;
-use ringbuf::traits::{Consumer, Observer, Producer, Split};
+use cpal::{FromSample, I24, Sample, SampleFormat};
 use ringbuf::HeapRb;
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,14 +16,14 @@ use crate::audio::fx::compressor::{CompressorSettings, SoftCompressor};
 use crate::audio::fx::eq::{EqSettings, ThreeBandEq};
 use crate::audio::reverb::{ReverbSettings, StereoReverb};
 #[cfg(windows)]
-use crate::audio::win_capture::{start_wasapi_capture, WinCaptureStream};
+use crate::audio::win_capture::{WinCaptureStream, start_wasapi_capture};
+use crate::audio::{AudioConfig, InputChannelMode, find_output_device};
 #[cfg(not(windows))]
-use crate::audio::{extract_channel, find_input_device, StreamingResampler};
-use crate::audio::{find_output_device, AudioConfig, InputChannelMode};
-use crate::metronome::{musical_position, sample_at, samples_per_beat, MetronomeParams};
+use crate::audio::{StreamingResampler, extract_channel, find_input_device};
+use crate::metronome::{MetronomeParams, musical_position, sample_at, samples_per_beat};
 use crate::project::{
-    compute_peaks, now_unix_secs, takes_dir, write_wav_f32_mono, Take, PROJECT_SAMPLE_RATE,
-    WAVEFORM_BUCKETS,
+    PROJECT_SAMPLE_RATE, Take, WAVEFORM_BUCKETS, compute_peaks, now_unix_secs, takes_dir,
+    write_wav_f32_mono,
 };
 
 const LIVE_PEAK_BLOCK: usize = 1440; // 30 ms @ 48 kHz
@@ -380,14 +380,12 @@ impl AudioEngine {
                                             }
                                         } else if let Ok(mut guard) =
                                             shared_drain.active_capture.lock()
+                                            && let Some(cap) = guard.as_mut()
                                         {
-                                            if let Some(cap) = guard.as_mut() {
-                                                cap.push_samples(&chunk[..n]);
-                                                shared_drain.recording_samples.store(
-                                                    cap.samples.len() as u64,
-                                                    Ordering::Relaxed,
-                                                );
-                                            }
+                                            cap.push_samples(&chunk[..n]);
+                                            shared_drain
+                                                .recording_samples
+                                                .store(cap.samples.len() as u64, Ordering::Relaxed);
                                         }
                                     }
                                 } else {
@@ -962,160 +960,97 @@ impl AudioEngine {
 }
 
 #[cfg(not(windows))]
+fn build_input_stream_typed<T>(
+    device: &cpal::Device,
+    stream_cfg: cpal::StreamConfig,
+    in_ch: usize,
+    in_sr: u32,
+    shared: Arc<EngineShared>,
+    mut prod: ringbuf::HeapProd<f32>,
+) -> Result<cpal::Stream>
+where
+    T: cpal::SizedSample,
+    f32: FromSample<T>,
+{
+    let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
+    let stream = device.build_input_stream(
+        stream_cfg,
+        move |data: &[T], _| {
+            let mode = InputChannelMode::from_u8(shared.input_channel_mode.load(Ordering::Relaxed));
+            let capturing = shared.capture_enabled.load(Ordering::Acquire)
+                || shared.noise_capture_enabled.load(Ordering::Acquire);
+            let mut peak = 0.0_f32;
+            let mut sq_sum = 0.0_f32;
+            let mut count = 0_u32;
+            let mut tmp = [0.0_f32; 8];
+            let ch = in_ch.min(tmp.len());
+
+            for frame in data.chunks_exact(in_ch) {
+                for (dst, &src) in tmp[..ch].iter_mut().zip(&frame[..ch]) {
+                    *dst = f32::from_sample(src);
+                }
+                let mono = extract_channel(&tmp[..ch], mode);
+                let abs = mono.abs();
+                if abs > peak {
+                    peak = abs;
+                }
+                sq_sum += mono * mono;
+                count += 1;
+                if capturing {
+                    resampler.push_sample(mono, |s| {
+                        let _ = prod.try_push(s);
+                    });
+                }
+            }
+            let rms = if count > 0 {
+                (sq_sum / count as f32).sqrt()
+            } else {
+                0.0
+            };
+            shared
+                .input_peak_bits
+                .store(peak.to_bits(), Ordering::Relaxed);
+            shared
+                .input_rms_bits
+                .store(rms.to_bits(), Ordering::Relaxed);
+            if peak >= 0.98 {
+                shared.input_clip.store(true, Ordering::Relaxed);
+            }
+        },
+        |err| eprintln!("[Arco] Input callback error: {err}"),
+        None,
+    )?;
+    Ok(stream)
+}
+
+#[cfg(not(windows))]
 fn build_input_stream(
     device: &cpal::Device,
     shared: Arc<EngineShared>,
-    mut prod: ringbuf::HeapProd<f32>,
+    prod: ringbuf::HeapProd<f32>,
 ) -> Result<cpal::Stream> {
     let cfg = device.default_input_config()?;
-    let in_sr = cfg.sample_rate().0;
+    let in_sr = cfg.sample_rate();
     let in_ch = cfg.channels() as usize;
-    let stream_cfg: cpal::StreamConfig = cfg.clone().into();
-    let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
-    let stream = match cfg.sample_format() {
-        SampleFormat::F32 => device.build_input_stream(
-            &stream_cfg,
-            move |data: &[f32], _| {
-                let mode =
-                    InputChannelMode::from_u8(shared.input_channel_mode.load(Ordering::Relaxed));
-                let capturing = shared.capture_enabled.load(Ordering::Acquire)
-                    || shared.noise_capture_enabled.load(Ordering::Acquire);
-                let mut peak = 0.0_f32;
-                let mut sq_sum = 0.0_f32;
-                let mut count = 0_u32;
-
-                for frame in data.chunks_exact(in_ch) {
-                    let mono = extract_channel(frame, mode);
-                    let abs = mono.abs();
-                    if abs > peak {
-                        peak = abs;
-                    }
-                    sq_sum += mono * mono;
-                    count += 1;
-                    if capturing {
-                        resampler.push_sample(mono, |s| {
-                            let _ = prod.try_push(s);
-                        });
-                    }
-                }
-                let rms = if count > 0 {
-                    (sq_sum / count as f32).sqrt()
-                } else {
-                    0.0
-                };
-                shared
-                    .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
-                shared
-                    .input_rms_bits
-                    .store(rms.to_bits(), Ordering::Relaxed);
-                if peak >= 0.98 {
-                    shared.input_clip.store(true, Ordering::Relaxed);
-                }
-            },
-            |err| eprintln!("[Arco] Input callback error: {err}"),
-            None,
-        )?,
-        SampleFormat::I16 => device.build_input_stream(
-            &stream_cfg,
-            move |data: &[i16], _| {
-                let mode =
-                    InputChannelMode::from_u8(shared.input_channel_mode.load(Ordering::Relaxed));
-                let capturing = shared.capture_enabled.load(Ordering::Acquire)
-                    || shared.noise_capture_enabled.load(Ordering::Acquire);
-                let mut peak = 0.0_f32;
-                let mut sq_sum = 0.0_f32;
-                let mut count = 0_u32;
-                let mut tmp = [0.0_f32; 8];
-                let ch = in_ch.min(8);
-
-                for frame in data.chunks_exact(in_ch) {
-                    for c in 0..ch {
-                        tmp[c] = frame[c] as f32 / i16::MAX as f32;
-                    }
-                    let mono = extract_channel(&tmp[..ch], mode);
-                    let abs = mono.abs();
-                    if abs > peak {
-                        peak = abs;
-                    }
-                    sq_sum += mono * mono;
-                    count += 1;
-                    if capturing {
-                        resampler.push_sample(mono, |s| {
-                            let _ = prod.try_push(s);
-                        });
-                    }
-                }
-                let rms = if count > 0 {
-                    (sq_sum / count as f32).sqrt()
-                } else {
-                    0.0
-                };
-                shared
-                    .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
-                shared
-                    .input_rms_bits
-                    .store(rms.to_bits(), Ordering::Relaxed);
-                if peak >= 0.98 {
-                    shared.input_clip.store(true, Ordering::Relaxed);
-                }
-            },
-            |err| eprintln!("[Arco] Input callback error: {err}"),
-            None,
-        )?,
-        SampleFormat::U16 => device.build_input_stream(
-            &stream_cfg,
-            move |data: &[u16], _| {
-                let mode =
-                    InputChannelMode::from_u8(shared.input_channel_mode.load(Ordering::Relaxed));
-                let capturing = shared.capture_enabled.load(Ordering::Acquire)
-                    || shared.noise_capture_enabled.load(Ordering::Acquire);
-                let mut peak = 0.0_f32;
-                let mut sq_sum = 0.0_f32;
-                let mut count = 0_u32;
-                let mut tmp = [0.0_f32; 8];
-                let ch = in_ch.min(8);
-
-                for frame in data.chunks_exact(in_ch) {
-                    for c in 0..ch {
-                        tmp[c] = (frame[c] as f32 / u16::MAX as f32) * 2.0 - 1.0;
-                    }
-                    let mono = extract_channel(&tmp[..ch], mode);
-                    let abs = mono.abs();
-                    if abs > peak {
-                        peak = abs;
-                    }
-                    sq_sum += mono * mono;
-                    count += 1;
-                    if capturing {
-                        resampler.push_sample(mono, |s| {
-                            let _ = prod.try_push(s);
-                        });
-                    }
-                }
-                let rms = if count > 0 {
-                    (sq_sum / count as f32).sqrt()
-                } else {
-                    0.0
-                };
-                shared
-                    .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
-                shared
-                    .input_rms_bits
-                    .store(rms.to_bits(), Ordering::Relaxed);
-                if peak >= 0.98 {
-                    shared.input_clip.store(true, Ordering::Relaxed);
-                }
-            },
-            |err| eprintln!("[Arco] Input callback error: {err}"),
-            None,
-        )?,
-        fmt => return Err(anyhow!("Formato de entrada no soportado: {fmt:?}")),
-    };
-
-    Ok(stream)
+    let stream_cfg: cpal::StreamConfig = cfg.into();
+    match cfg.sample_format() {
+        SampleFormat::F32 => {
+            build_input_stream_typed::<f32>(device, stream_cfg, in_ch, in_sr, shared, prod)
+        }
+        SampleFormat::I32 => {
+            build_input_stream_typed::<i32>(device, stream_cfg, in_ch, in_sr, shared, prod)
+        }
+        SampleFormat::I24 => {
+            build_input_stream_typed::<I24>(device, stream_cfg, in_ch, in_sr, shared, prod)
+        }
+        SampleFormat::I16 => {
+            build_input_stream_typed::<i16>(device, stream_cfg, in_ch, in_sr, shared, prod)
+        }
+        SampleFormat::U16 => {
+            build_input_stream_typed::<u16>(device, stream_cfg, in_ch, in_sr, shared, prod)
+        }
+        fmt => Err(anyhow!("Formato de entrada no soportado: {fmt:?}")),
+    }
 }
 
 struct TrackDspState {
@@ -1457,21 +1392,21 @@ impl OutputRenderer {
 
         let mut sel_dirty = false;
         let v = shared.tracks_version.load(Ordering::Acquire);
-        if v != *cached_version {
-            if let Ok(guard) = shared.tracks.try_lock() {
-                *cached_tracks = Arc::clone(&guard);
-                *cached_version = v;
-                dsp.sync_tracks(cached_tracks, PROJECT_SAMPLE_RATE);
-                sel_dirty = true;
-            }
+        if v != *cached_version
+            && let Ok(guard) = shared.tracks.try_lock()
+        {
+            *cached_tracks = Arc::clone(&guard);
+            *cached_version = v;
+            dsp.sync_tracks(cached_tracks, PROJECT_SAMPLE_RATE);
+            sel_dirty = true;
         }
         let sv = shared.selected_track_version.load(Ordering::Acquire);
-        if sv != *cached_sel_version {
-            if let Ok(guard) = shared.selected_track_id.try_lock() {
-                *cached_selected_id = guard.clone();
-                *cached_sel_version = sv;
-                sel_dirty = true;
-            }
+        if sv != *cached_sel_version
+            && let Ok(guard) = shared.selected_track_id.try_lock()
+        {
+            *cached_selected_id = guard.clone();
+            *cached_sel_version = sv;
+            sel_dirty = true;
         }
         if sel_dirty {
             *cached_selected_idx = cached_selected_id
@@ -1611,32 +1546,39 @@ impl OutputRenderer {
     }
 }
 
+fn build_output_stream_typed<T>(
+    device: &cpal::Device,
+    stream_cfg: cpal::StreamConfig,
+    mut renderer: OutputRenderer,
+) -> Result<cpal::Stream>
+where
+    T: cpal::SizedSample + FromSample<f32>,
+{
+    let stream = device.build_output_stream(
+        stream_cfg,
+        move |data: &mut [T], _| {
+            renderer.render(data, |s| <T as Sample>::from_sample(s.clamp(-1.0, 1.0)))
+        },
+        |err| eprintln!("[Arco] Output callback error: {err}"),
+        None,
+    )?;
+    Ok(stream)
+}
+
 fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Result<cpal::Stream> {
     let cfg = device.default_output_config()?;
-    let out_sr = cfg.sample_rate().0;
+    let out_sr = cfg.sample_rate();
     let out_ch = cfg.channels() as usize;
-    let stream_cfg: cpal::StreamConfig = cfg.clone().into();
-    let mut renderer = OutputRenderer::new(shared, out_ch, out_sr);
+    let stream_cfg: cpal::StreamConfig = cfg.into();
+    let renderer = OutputRenderer::new(shared, out_ch, out_sr);
 
-    let stream = match cfg.sample_format() {
-        SampleFormat::F32 => device.build_output_stream(
-            &stream_cfg,
-            move |data: &mut [f32], _| renderer.render(data, |s| s),
-            |err| eprintln!("[Arco] Output callback error: {err}"),
-            None,
-        )?,
-        SampleFormat::I16 => device.build_output_stream(
-            &stream_cfg,
-            move |data: &mut [i16], _| {
-                renderer.render(data, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-            },
-            |err| eprintln!("[Arco] Output callback error: {err}"),
-            None,
-        )?,
-        fmt => return Err(anyhow!("Formato de salida no soportado: {fmt:?}")),
-    };
-
-    Ok(stream)
+    match cfg.sample_format() {
+        SampleFormat::F32 => build_output_stream_typed::<f32>(device, stream_cfg, renderer),
+        SampleFormat::I32 => build_output_stream_typed::<i32>(device, stream_cfg, renderer),
+        SampleFormat::I24 => build_output_stream_typed::<I24>(device, stream_cfg, renderer),
+        SampleFormat::I16 => build_output_stream_typed::<i16>(device, stream_cfg, renderer),
+        fmt => Err(anyhow!("Formato de salida no soportado: {fmt:?}")),
+    }
 }
 
 #[cfg(test)]
@@ -1721,9 +1663,11 @@ mod tests {
             (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
         });
         assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
-        assert!(buf16
-            .iter()
-            .all(|&s| s == (expected * i16::MAX as f32) as i16));
+        assert!(
+            buf16
+                .iter()
+                .all(|&s| s == (expected * i16::MAX as f32) as i16)
+        );
 
         // Stopped => silence and the playhead stays put.
         shared
@@ -1732,5 +1676,19 @@ mod tests {
         r.render(&mut buf, |s| s);
         assert!(buf.iter().all(|&s| s == 0.0));
         assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
+    }
+
+    #[test]
+    fn sample_format_conversions_roundtrip_for_cpal_formats() {
+        for &x in &[-0.75_f32, 0.0, 0.5] {
+            let s32 = i32::from_sample(x);
+            let s24 = I24::from_sample(x);
+            let s16 = i16::from_sample(x);
+            let u16s = u16::from_sample(x);
+            assert!((f32::from_sample(s32) - x).abs() < 1e-5);
+            assert!((f32::from_sample(s24) - x).abs() < 1e-5);
+            assert!((f32::from_sample(s16) - x).abs() < 1e-3);
+            assert!((f32::from_sample(u16s) - x).abs() < 1e-3);
+        }
     }
 }

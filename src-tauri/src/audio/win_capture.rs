@@ -1,15 +1,15 @@
 #![cfg(windows)]
 
-use anyhow::{anyhow, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
+use anyhow::{Result, anyhow};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use wasapi::{
-    initialize_mta, AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory,
-    StreamMode, StreamOption, WaveFormat,
+    AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory, StreamMode,
+    StreamOption, WaveFormat, initialize_mta,
 };
 
-use crate::audio::{extract_channel, InputChannelMode, StreamingResampler};
+use crate::audio::{InputChannelMode, StreamingResampler, extract_channel};
 use crate::project::PROJECT_SAMPLE_RATE;
 
 /// Handle to a dedicated Windows WASAPI capture thread that requests
@@ -81,12 +81,12 @@ impl SampleKind {
 
 fn find_wasapi_input_device(device_name: Option<&str>) -> Result<wasapi::Device> {
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("WASAPI enumerator: {e}"))?;
-    if let Some(target) = device_name {
-        if let Ok(collection) = enumerator.get_device_collection(Direction::Capture) {
-            for dev in (&collection).into_iter().flatten() {
-                if dev.get_friendlyname().ok().as_deref() == Some(target) {
-                    return Ok(dev);
-                }
+    if let Some(target) = device_name
+        && let Ok(collection) = enumerator.get_device_collection(Direction::Capture)
+    {
+        for dev in (&collection).into_iter().flatten() {
+            if dev.get_friendlyname().ok().as_deref() == Some(target) {
+                return Ok(dev);
             }
         }
     }
@@ -140,52 +140,60 @@ where
                     let props = AudioClientProperties::new()
                         .set_category(StreamCategory::Media)
                         .set_option(StreamOption::Raw);
-                    if client.set_properties(props).is_ok() {
-                        if let Ok(mix_fmt) = client.get_mixformat() {
-                            let sr = mix_fmt.get_samplespersec();
-                            let ch = mix_fmt.get_nchannels().max(1);
-                            let (_, min_period) = client.get_device_period().unwrap_or((100_000, 100_000));
-                            let buf_hns = min_period.max(100_000); // >= 10 ms
+                    if client.set_properties(props).is_ok()
+                        && let Ok(mix_fmt) = client.get_mixformat()
+                    {
+                        let sr = mix_fmt.get_samplespersec();
+                        let ch = mix_fmt.get_nchannels().max(1);
+                        let (_, min_period) =
+                            client.get_device_period().unwrap_or((100_000, 100_000));
+                        let buf_hns = min_period.max(100_000); // >= 10 ms
 
-                            // First try native mix format with autoconvert: false (strictest RAW)
-                            let float_fmt = WaveFormat::new(32, 32, SampleType::Float, sr as usize, ch as usize, None);
-                            let mode_raw = StreamMode::EventsShared {
-                                autoconvert: false,
+                        // First try native mix format with autoconvert: false (strictest RAW)
+                        let float_fmt = WaveFormat::new(
+                            32,
+                            32,
+                            SampleType::Float,
+                            sr as usize,
+                            ch as usize,
+                            None,
+                        );
+                        let mode_raw = StreamMode::EventsShared {
+                            autoconvert: false,
+                            buffer_duration_hns: buf_hns,
+                        };
+                        // Only take the native format if we know how to decode it
+                        // (otherwise go straight to the f32 autoconvert attempt below).
+                        let native_kind = SampleKind::from_format(&mix_fmt);
+                        if native_kind.is_some()
+                            && client
+                                .initialize_client(&mix_fmt, Direction::Capture, mode_raw, None)
+                                .is_ok()
+                        {
+                            sample_rate = sr;
+                            channels = ch as usize;
+                            kind = native_kind.unwrap_or(SampleKind::F32);
+                            frame_bytes = mix_fmt.get_blockalign() as usize;
+                            opened = true;
+                        } else {
+                            // Re-acquire client and try RAW + autoconvert to f32
+                            client = device
+                                .get_iaudioclient()
+                                .map_err(|e| anyhow!("get_iaudioclient retry: {e}"))?;
+                            let _ = client.set_properties(props);
+                            let mode_auto = StreamMode::EventsShared {
+                                autoconvert: true,
                                 buffer_duration_hns: buf_hns,
                             };
-                            // Only take the native format if we know how to decode it
-                            // (otherwise go straight to the f32 autoconvert attempt below).
-                            let native_kind = SampleKind::from_format(&mix_fmt);
-                            if native_kind.is_some()
-                                && client
-                                    .initialize_client(&mix_fmt, Direction::Capture, mode_raw, None)
-                                    .is_ok()
+                            if client
+                                .initialize_client(&float_fmt, Direction::Capture, mode_auto, None)
+                                .is_ok()
                             {
                                 sample_rate = sr;
                                 channels = ch as usize;
-                                kind = native_kind.unwrap_or(SampleKind::F32);
-                                frame_bytes = mix_fmt.get_blockalign() as usize;
+                                kind = SampleKind::F32;
+                                frame_bytes = ch as usize * 4;
                                 opened = true;
-                            } else {
-                                // Re-acquire client and try RAW + autoconvert to f32
-                                client = device
-                                    .get_iaudioclient()
-                                    .map_err(|e| anyhow!("get_iaudioclient retry: {e}"))?;
-                                let _ = client.set_properties(props);
-                                let mode_auto = StreamMode::EventsShared {
-                                    autoconvert: true,
-                                    buffer_duration_hns: buf_hns,
-                                };
-                                if client
-                                    .initialize_client(&float_fmt, Direction::Capture, mode_auto, None)
-                                    .is_ok()
-                                {
-                                    sample_rate = sr;
-                                    channels = ch as usize;
-                                    kind = SampleKind::F32;
-                                    frame_bytes = ch as usize * 4;
-                                    opened = true;
-                                }
                             }
                         }
                     }
