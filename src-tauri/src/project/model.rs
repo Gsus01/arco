@@ -22,6 +22,19 @@ pub struct Take {
     pub duration_secs: f64,
     pub peaks: Vec<f32>,
     pub created_at: u64,
+    /// Optional video clip stored in `takes/` linked 1:1 to this take.
+    #[serde(default)]
+    pub video_file_name: Option<String>,
+    /// Elapsed ms from the start of the video clip to audio capture `t = 0`
+    /// (before latency compensation and per-track offset).
+    #[serde(default)]
+    pub video_start_offset_ms: f64,
+    #[serde(default)]
+    pub video_width: Option<u32>,
+    #[serde(default)]
+    pub video_height: Option<u32>,
+    #[serde(default)]
+    pub video_mirrored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,5 +221,88 @@ pub fn clamp_compressor(comp: CompressorSettings) -> CompressorSettings {
         enabled: comp.enabled,
         amount: comp.amount.clamp(0.0, 1.0),
         makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_project_json_without_video_fields_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "version": 1,
+            "name": "Proyecto antiguo",
+            "bpm": 96.0,
+            "beatsPerBar": 4,
+            "beatUnit": 4,
+            "sampleRate": 48000,
+            "latencyCompensationMs": 22.5,
+            "countInBars": 1,
+            "preDelaySecs": 2,
+            "metronomeEnabled": true,
+            "metronomeVolume": 0.7,
+            "tracks": [{
+                "id": "t1",
+                "name": "Violín 1",
+                "gain": 0.85,
+                "pan": -0.25,
+                "muted": false,
+                "solo": false,
+                "offsetMs": 0.0,
+                "takes": [{
+                    "id": "take-legacy",
+                    "name": "Toma 1",
+                    "fileName": "take_1_abcd.wav",
+                    "durationSecs": 12.5,
+                    "peaks": [0.1, 0.5, 0.8],
+                    "createdAt": 1700000000
+                }],
+                "activeTakeId": "take-legacy"
+            }]
+        }"#;
+
+        let project: Project =
+            serde_json::from_str(legacy_json).expect("legacy project.json must deserialize");
+        let take = &project.tracks[0].takes[0];
+        assert_eq!(take.id, "take-legacy");
+        assert_eq!(take.video_file_name, None);
+        assert_eq!(take.video_start_offset_ms, 0.0);
+        assert_eq!(take.video_width, None);
+        assert_eq!(take.video_height, None);
+        assert!(!take.video_mirrored);
+    }
+
+    #[test]
+    fn take_with_video_metadata_roundtrips_camel_case() {
+        let take = Take {
+            id: "take-v1".to_string(),
+            name: "Toma 2".to_string(),
+            file_name: "take_2_1234.wav".to_string(),
+            duration_secs: 18.2,
+            peaks: vec![0.2, 0.7],
+            created_at: 1700000123,
+            video_file_name: Some("take_video_1234.mp4".to_string()),
+            video_start_offset_ms: 1450.5,
+            video_width: Some(1280),
+            video_height: Some(720),
+            video_mirrored: true,
+        };
+        let value = serde_json::to_value(&take).expect("serialize Take");
+        assert_eq!(value["videoFileName"], "take_video_1234.mp4");
+        assert_eq!(value["videoStartOffsetMs"], 1450.5);
+        assert_eq!(value["videoWidth"], 1280);
+        assert_eq!(value["videoHeight"], 720);
+        assert_eq!(value["videoMirrored"], true);
+
+        let decoded: Take = serde_json::from_value(value).expect("deserialize Take");
+        assert_eq!(
+            decoded.video_file_name.as_deref(),
+            Some("take_video_1234.mp4")
+        );
+        assert!((decoded.video_start_offset_ms - 1450.5).abs() < 1e-6);
+        assert_eq!(decoded.video_width, Some(1280));
+        assert_eq!(decoded.video_height, Some(720));
+        assert!(decoded.video_mirrored);
     }
 }

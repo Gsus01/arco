@@ -4,6 +4,7 @@ pub mod error;
 pub mod metronome;
 pub mod project;
 pub mod state;
+pub mod video;
 
 use state::AppState;
 use std::path::PathBuf;
@@ -110,12 +111,19 @@ pub fn run() {
             commands::transport::get_telemetry,
             commands::audio::run_latency_calibration,
             commands::export::export_project_wav,
+            commands::export::export_video_collage,
+            commands::export::export_video_individual,
+            commands::video::begin_video_capture,
+            commands::video::append_video_chunk,
+            commands::video::finish_video_capture,
+            commands::video::discard_video_capture,
             commands::project::reveal_in_explorer,
             commands::project::list_library_projects,
             commands::project::create_library_project,
             commands::project::rename_library_project,
             commands::project::delete_library_project,
             commands::mobile::request_microphone_permission,
+            commands::mobile::request_camera_permission,
             commands::mobile::share_file,
             commands::mobile::save_to_downloads,
         ])
