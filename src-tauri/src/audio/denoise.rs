@@ -258,7 +258,8 @@ fn estimate_auto_noise_profile(
 ///    attenuating steady mic hiss/fan noise cleanly without underwater artifacts.
 ///
 /// Frames are processed one at a time (no per-frame spectra kept in memory), so peak
-/// memory stays a few times the take size instead of ~40 bytes per sample.
+/// memory stays a few times the take size instead of an extra ~24 bytes per sample
+/// (~350 MB for a 5-minute take).
 pub fn denoise_audio(
     samples: &[f32],
     sample_rate: u32,
