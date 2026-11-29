@@ -64,6 +64,60 @@ test.describe("URL scenarios", () => {
 });
 
 test.describe("Core DAW interactions", () => {
+  test("continues the timeline grid, playhead, and sidebar below the tracks", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=empty");
+    const tracks = page.getByTestId("track-row");
+    for (let remaining = 3; remaining >= 1; remaining--) {
+      await tracks.last().getByTestId("track-more-btn").click();
+      await page.getByRole("button", { name: "Eliminar pista" }).click();
+      await expect(tracks).toHaveCount(remaining);
+    }
+
+    await page.getByTitle("Acercar pistas").click();
+    const scroll = page.locator(".arrangement-scroll");
+    await expect.poll(() => scroll.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+    const backdrop = page.locator(".arrangement-backdrop");
+    const sidebar = page.locator(".add-track-sidebar");
+    const scrollBox = (await scroll.boundingBox())!;
+    const sidebarBox = (await sidebar.boundingBox())!;
+    const laneBox = (await backdrop.boundingBox())!;
+    const viewportBottom = await scroll.evaluate(
+      (el) => el.getBoundingClientRect().top + el.clientHeight
+    );
+    expect(sidebarBox.x).toBeCloseTo(scrollBox.x, 0);
+    expect(sidebarBox.y + sidebarBox.height).toBeCloseTo(viewportBottom, 0);
+    expect(laneBox.y + laneBox.height).toBeCloseTo(viewportBottom, 0);
+
+    const lcdTime = page.getByTestId("lcd-time");
+    await expect(lcdTime).toHaveText("00:00.0");
+    await page.mouse.click(laneBox.x + laneBox.width / 2, viewportBottom - 5);
+    await expect(lcdTime).toHaveText("00:08.0");
+
+    const trackCanvas = tracks.first().locator("canvas.waveform-canvas");
+    const scanline = (canvas: HTMLCanvasElement, fromBottom: boolean) =>
+      Array.from(canvas.getContext("2d")!.getImageData(
+        0, fromBottom ? canvas.height - 2 : 1, canvas.width, 1
+      ).data)
+        .filter((_, channel) => channel % 4 === 0);
+    await expect.poll(async () => {
+      const pixels = await trackCanvas.evaluate(scanline, true);
+      const middle = Math.round(pixels.length / 2);
+      return Math.max(...pixels.slice(middle - 2, middle + 3));
+    }).toBeGreaterThan(180);
+    const trackPixels = await trackCanvas.evaluate(scanline, true);
+    expect(new Set(trackPixels).size).toBeGreaterThan(4);
+    for (const fromBottom of [false, true]) {
+      await expect.poll(async () => {
+        const pixels = await backdrop.evaluate(scanline, fromBottom);
+        return pixels.length === trackPixels.length &&
+          pixels.every((pixel, x) => Math.abs(pixel - trackPixels[x]) <= 1);
+      }).toBe(true);
+    }
+  });
+
   test("transport play, stop, rewind, and tempo adjustment work", async ({
     page,
   }) => {

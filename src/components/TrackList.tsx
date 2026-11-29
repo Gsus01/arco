@@ -4,6 +4,7 @@ import type { TrackPatch } from "../api";
 import type { SavingTakeState } from "../hooks/useTelemetry";
 import type { Project, TelemetrySnapshot } from "../types";
 import { TRACK_COLORS } from "../utils/format";
+import { TimelineBackdrop } from "./TimelineBackdrop";
 import { TimelineRuler } from "./TimelineRuler";
 import { TrackRow } from "./TrackRow";
 
@@ -161,21 +162,27 @@ export const TrackList: React.FC<TrackListProps> = ({
               );
             })}
 
-            {/* Natural docked Add Track row right below the tracks */}
             <div className="add-track-row">
-              <button
-                className="add-track-dock-btn"
-                data-testid="add-track-btn"
-                onClick={onAddTrack}
-                disabled={isRecordingSession}
-                title="Añadir pista (N)"
-              >
-                <Plus size={14} />
-                <span>Añadir pista</span>
-              </button>
-              <div
-                className="add-track-spacer"
-                style={{ width: laneWidthPx, minWidth: laneWidthPx }}
+              <div className="add-track-sidebar">
+                <button
+                  className="add-track-dock-btn"
+                  data-testid="add-track-btn"
+                  onClick={onAddTrack}
+                  disabled={isRecordingSession}
+                  title="Añadir pista (N)"
+                >
+                  <Plus size={14} />
+                  <span>Añadir pista</span>
+                </button>
+              </div>
+              <TimelineBackdrop
+                laneWidthPx={laneWidthPx}
+                visibleDuration={visibleDuration}
+                playheadSecs={telemetry.playheadSecs}
+                bpm={project.bpm}
+                beatsPerBar={project.beatsPerBar}
+                isRecording={isRecordingSession}
+                onSeek={onSeek}
               />
             </div>
           </main>
