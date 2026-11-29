@@ -20,11 +20,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose }) =>
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     api.onExportProgress((ev) => setProgress(ev)).then((fn) => {
-      unlisten = fn;
+      // Closed before `listen` resolved: detach immediately instead of leaking it.
+      if (disposed) fn();
+      else unlisten = fn;
     });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);

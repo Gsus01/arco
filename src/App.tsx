@@ -24,7 +24,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { api, type ProjectSettingsPatch, type TrackFxPatch } from "./api";
+import {
+  api,
+  type ProjectSettingsPatch,
+  type TrackFxPatch,
+  type TrackPatch,
+} from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
 import { ExportModal } from "./components/ExportModal";
 import {
@@ -74,6 +79,38 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   recordingPeaks: [],
   totalDurationSecs: 0,
 };
+
+const NO_PEAKS: number[] = [];
+
+/** Drops keys whose value is `undefined` so a spread never erases existing fields. */
+function definedOnly<T extends object>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(obj) as (keyof T)[]) {
+    if (obj[key] !== undefined) out[key] = obj[key];
+  }
+  return out;
+}
+
+/** Optimistic local mirror of `update_project_settings` (the backend reply stays authoritative). */
+function applySettingsPatch(p: Project, patch: ProjectSettingsPatch): Project {
+  const { denoise, ...rest } = patch;
+  const next: Project = { ...p, ...definedOnly(rest) };
+  if (denoise) {
+    next.denoise = { ...p.denoise, ...definedOnly(denoise) };
+  }
+  return next;
+}
+
+/** Optimistic local mirror of the simple (non-FX) fields of `update_track`. */
+function applyTrackPatch(p: Project, trackId: string, patch: TrackPatch): Project {
+  const { fx: _fx, ...simple } = patch;
+  const fields = definedOnly(simple);
+  if (Object.keys(fields).length === 0) return p;
+  return {
+    ...p,
+    tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, ...fields } : t)),
+  };
+}
 
 function readNumberPref(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -233,6 +270,39 @@ export default function App() {
   const lastLiveRecRef = useRef<SavingTakeState | null>(null);
 
   projectRef.current = project;
+  const selectedTrackIdRef = useRef(selectedTrackId);
+  selectedTrackIdRef.current = selectedTrackId;
+  const fxTargetRef = useRef(fxTarget);
+  fxTargetRef.current = fxTarget;
+
+  // Per-channel request counters: when several edits of the same thing (a fader drag, a
+  // name being typed) are in flight, only the reply to the newest one is applied, so an
+  // out-of-order older reply can't make the control jump back.
+  const requestSeqRef = useRef<Record<string, number>>({});
+  const beginRequest = useCallback((channel: string) => {
+    const seq = (requestSeqRef.current[channel] ?? 0) + 1;
+    requestSeqRef.current[channel] = seq;
+    return seq;
+  }, []);
+  const isLatestRequest = useCallback(
+    (channel: string, seq: number) => requestSeqRef.current[channel] === seq,
+    []
+  );
+  const appliedSeqRef = useRef<Record<string, number>>({});
+  const claimReply = useCallback((channel: string, seq: number) => {
+    if (seq <= (appliedSeqRef.current[channel] ?? 0)) return false;
+    appliedSeqRef.current[channel] = seq;
+    return true;
+  }, []);
+  // After a failed optimistic edit, reload the authoritative project from the backend.
+  const resyncProject = useCallback(() => {
+    api
+      .getWorkspaceState()
+      .then((ws) => setProject(ws.project))
+      .catch(() => {
+        // keep current state
+      });
+  }, []);
 
   useEffect(() => {
     if (fxTarget !== null) {
@@ -341,16 +411,14 @@ export default function App() {
   }, [openPopover, closePopovers]);
 
   useEffect(() => {
+    // Show the project as soon as it is available; device enumeration can be slow
+    // (it probes every endpoint) and only feeds the Audio popover.
     (async () => {
       try {
-        const [ws, list] = await Promise.all([
-          api.getWorkspaceState(),
-          api.listDevices(),
-        ]);
+        const ws = await api.getWorkspaceState();
         setProjectDir(ws.projectDir);
         setProject(ws.project);
         setAudioConfig(ws.audioConfig);
-        setDevices(list);
         if (ws.project.tracks.length > 0) {
           setSelectedTrackId(ws.project.tracks[0].id);
         }
@@ -358,7 +426,12 @@ export default function App() {
         flashStatus(`Error inicializando: ${e}`);
       }
     })();
+    api
+      .listDevices()
+      .then(setDevices)
+      .catch((e) => flashStatus(`Error listando dispositivos: ${e}`));
 
+    let disposed = false;
     let unlistenTelemetry: (() => void) | null = null;
     let unlistenFx: (() => void) | null = null;
 
@@ -372,16 +445,21 @@ export default function App() {
       }
       setTelemetry(snap);
     }).then((fn) => {
-      unlistenTelemetry = fn;
+      // If the effect was cleaned up before `listen` resolved, detach right away
+      // (otherwise the listener leaks and every event is handled twice).
+      if (disposed) fn();
+      else unlistenTelemetry = fn;
     });
 
     api.onFxProcessing((ev) => {
       setProcessingDenoise(ev.busy);
     }).then((fn) => {
-      unlistenFx = fn;
+      if (disposed) fn();
+      else unlistenFx = fn;
     });
 
     return () => {
+      disposed = true;
       if (unlistenTelemetry) unlistenTelemetry();
       if (unlistenFx) unlistenFx();
     };
@@ -497,14 +575,17 @@ export default function App() {
 
   const handleUpdateProject = useCallback(
     async (patch: ProjectSettingsPatch) => {
+      const seq = beginRequest("settings");
+      setProject((prev) => (prev ? applySettingsPatch(prev, patch) : prev));
       try {
         const updated = await api.updateProjectSettings(patch);
-        setProject(updated);
+        if (isLatestRequest("settings", seq)) setProject(updated);
       } catch (e) {
         flashStatus(`Error guardando ajustes: ${e}`);
+        if (isLatestRequest("settings", seq)) resyncProject();
       }
     },
-    [flashStatus]
+    [flashStatus, beginRequest, isLatestRequest, resyncProject]
   );
 
   // Mouse wheel directly on the LCD BPM readout adjusts tempo effortlessly
@@ -530,14 +611,34 @@ export default function App() {
 
   const handleUpdateTrackFx = useCallback(
     async (trackId: string, fx: TrackFxPatch) => {
+      // FX edits aren't mirrored locally, so every in-order reply is applied (the slider
+      // follows the drag); only a reply older than one already applied is dropped.
+      const channel = `fx:${trackId}`;
+      const seq = beginRequest(channel);
       try {
         const updated = await api.updateTrack(trackId, { fx });
-        setProject(updated);
+        if (claimReply(channel, seq)) setProject(updated);
       } catch (e) {
         flashStatus(`Error actualizando efectos de pista: ${e}`);
       }
     },
-    [flashStatus]
+    [flashStatus, beginRequest, claimReply]
+  );
+
+  const handleTrackUpdate = useCallback(
+    async (trackId: string, patch: TrackPatch) => {
+      const channel = `track:${trackId}`;
+      const seq = beginRequest(channel);
+      setProject((prev) => (prev ? applyTrackPatch(prev, trackId, patch) : prev));
+      try {
+        const updated = await api.updateTrack(trackId, patch);
+        if (isLatestRequest(channel, seq)) setProject(updated);
+      } catch (e) {
+        flashStatus(`Error actualizando pista: ${e}`);
+        if (isLatestRequest(channel, seq)) resyncProject();
+      }
+    },
+    [flashStatus, beginRequest, isLatestRequest, resyncProject]
   );
 
   const handleDenoiseStrengthChange = useCallback(
@@ -738,6 +839,72 @@ export default function App() {
     }
   }, [isRecordingSession, flashStatus]);
 
+  // Stable, id-keyed handlers for <TrackRow> (memoized): they read the latest state
+  // through refs so their identity never changes between renders.
+  const startOrStopRecordRef = useRef(handleStartOrStopRecord);
+  startOrStopRecordRef.current = handleStartOrStopRecord;
+
+  const handleSelectTrack = useCallback((trackId: string) => {
+    setSelectedTrackId(trackId);
+  }, []);
+
+  const handleOpenTrackFx = useCallback((trackId: string) => {
+    setSelectedTrackId(trackId);
+    if (fxTargetRef.current === trackId) {
+      setFxTarget(null);
+    } else {
+      setFxTarget(trackId);
+      setFxFocusPulse((k) => k + 1);
+    }
+  }, []);
+
+  const handleToggleTrackFxBypass = useCallback(
+    (trackId: string) => {
+      const tr = projectRef.current?.tracks.find((t) => t.id === trackId);
+      if (!tr) return;
+      void handleUpdateTrackFx(trackId, { bypass: !tr.fx.bypass });
+    },
+    [handleUpdateTrackFx]
+  );
+
+  const handleTrackRecordToggle = useCallback((trackId: string) => {
+    void startOrStopRecordRef.current(trackId);
+  }, []);
+
+  const handleDeleteTrack = useCallback(
+    async (trackId: string) => {
+      try {
+        const updated = await api.deleteTrack(trackId);
+        setProject(updated);
+        if (selectedTrackIdRef.current === trackId) {
+          setSelectedTrackId(updated.tracks[0]?.id ?? null);
+        }
+        if (fxTargetRef.current === trackId) {
+          setFxTarget(null);
+        }
+      } catch (e) {
+        flashStatus(`Error eliminando pista: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const handleDeleteTake = useCallback(
+    async (trackId: string, takeId: string) => {
+      try {
+        const updated = await api.deleteTake(trackId, takeId);
+        setProject(updated);
+      } catch (e) {
+        flashStatus(`Error borrando toma: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const handleSeek = useCallback((secs: number) => {
+    void api.seek(secs);
+  }, []);
+
   const handleTogglePlay = useCallback(async () => {
     if (isRecordingSession) {
       await handleStartOrStopRecord();
@@ -852,7 +1019,7 @@ export default function App() {
         const tr = project.tracks.find((t) => t.id === selectedTrackId);
         if (tr) {
           e.preventDefault();
-          void api.updateTrack(tr.id, { muted: !tr.muted }).then(setProject);
+          void handleTrackUpdate(tr.id, { muted: !tr.muted });
         }
       } else if (
         (e.key === "s" || e.key === "S") &&
@@ -863,7 +1030,7 @@ export default function App() {
         const tr = project.tracks.find((t) => t.id === selectedTrackId);
         if (tr) {
           e.preventDefault();
-          void api.updateTrack(tr.id, { solo: !tr.solo }).then(setProject);
+          void handleTrackUpdate(tr.id, { solo: !tr.solo });
         }
       } else if ((e.key === "e" || e.key === "E") && !e.ctrlKey) {
         e.preventDefault();
@@ -895,6 +1062,7 @@ export default function App() {
     handleDiscardRecord,
     handleStepBars,
     handleUpdateProject,
+    handleTrackUpdate,
     handleAddTrack,
   ]);
 
@@ -1581,7 +1749,7 @@ export default function App() {
                     bpm={project.bpm}
                     beatsPerBar={project.beatsPerBar}
                     isRecording={isRecordingSession}
-                    onSeek={(secs) => api.seek(secs)}
+                    onSeek={handleSeek}
                   />
                 </div>
               </div>
@@ -1610,64 +1778,27 @@ export default function App() {
                       recordingDurationSecs={
                         isSavingThis
                           ? savingTake.durationSecs
-                          : telemetry.recordingDurationSecs
+                          : isRecordingThis
+                          ? telemetry.recordingDurationSecs
+                          : 0
                       }
                       recordingPeaks={
                         isSavingThis
                           ? savingTake.peaks
                           : isRecordingThis
                           ? telemetry.recordingPeaks
-                          : []
+                          : NO_PEAKS
                       }
                       bpm={project.bpm}
                       beatsPerBar={project.beatsPerBar}
-                      onSelect={() => setSelectedTrackId(track.id)}
-                      onOpenTrackFx={() => {
-                        setSelectedTrackId(track.id);
-                        if (fxTarget === track.id) {
-                          setFxTarget(null);
-                        } else {
-                          setFxTarget(track.id);
-                          setFxFocusPulse((k) => k + 1);
-                        }
-                      }}
-                      onToggleTrackFxBypass={() => {
-                        void handleUpdateTrackFx(track.id, {
-                          bypass: !track.fx.bypass,
-                        });
-                      }}
-                      onRecordToggle={() => handleStartOrStopRecord(track.id)}
-                      onUpdate={async (patch) => {
-                        try {
-                          const updated = await api.updateTrack(track.id, patch);
-                          setProject(updated);
-                        } catch (e) {
-                          flashStatus(`Error actualizando pista: ${e}`);
-                        }
-                      }}
-                      onDeleteTrack={async () => {
-                        try {
-                          const updated = await api.deleteTrack(track.id);
-                          setProject(updated);
-                          if (selectedTrackId === track.id) {
-                            setSelectedTrackId(updated.tracks[0]?.id ?? null);
-                          }
-                          if (fxTarget === track.id) {
-                            setFxTarget(null);
-                          }
-                        } catch (e) {
-                          flashStatus(`Error eliminando pista: ${e}`);
-                        }
-                      }}
-                      onDeleteTake={async (takeId) => {
-                        try {
-                          const updated = await api.deleteTake(track.id, takeId);
-                          setProject(updated);
-                        } catch (e) {
-                          flashStatus(`Error borrando toma: ${e}`);
-                        }
-                      }}
-                      onSeek={(secs) => api.seek(secs)}
+                      onSelect={handleSelectTrack}
+                      onOpenTrackFx={handleOpenTrackFx}
+                      onToggleTrackFxBypass={handleToggleTrackFxBypass}
+                      onRecordToggle={handleTrackRecordToggle}
+                      onUpdate={handleTrackUpdate}
+                      onDeleteTrack={handleDeleteTrack}
+                      onDeleteTake={handleDeleteTake}
+                      onSeek={handleSeek}
                     />
                   );
                 })}

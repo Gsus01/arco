@@ -1,8 +1,10 @@
 use anyhow::{Context, Result};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -303,14 +305,25 @@ pub fn export_mixdown(
     output_path: &Path,
     normalize: bool,
 ) -> Result<ExportSummary> {
-    export_mixdown_with_progress(project_dir, project, output_path, normalize, |_, _| {})
+    export_mixdown_with_progress(
+        project_dir,
+        project,
+        output_path,
+        normalize,
+        &HashMap::new(),
+        |_, _| {},
+    )
 }
 
+/// `ready_buffers`: per take id, the take's audio already loaded and (when the take's
+/// effective denoise is on) already denoised with the current settings — e.g. the buffers
+/// the engine is playing. Takes not in the map are read from disk and processed here.
 pub fn export_mixdown_with_progress<F>(
     project_dir: &Path,
     project: &Project,
     output_path: &Path,
     normalize: bool,
+    ready_buffers: &HashMap<String, Arc<Vec<f32>>>,
     on_progress: F,
 ) -> Result<ExportSummary>
 where
@@ -375,11 +388,20 @@ where
             );
         }
 
-        let raw_samples = read_wav_mono(&wav_path, sr)?;
-        let mut samples = if apply_dn {
-            denoise_audio(&raw_samples, sr, effective_denoise)
+        let ready = track
+            .active_take_id
+            .as_ref()
+            .and_then(|take_id| ready_buffers.get(take_id));
+        let mut samples = if let Some(buf) = ready {
+            // Same bytes the WAV decode (+ denoise) below would produce, without redoing it.
+            buf.as_ref().clone()
         } else {
-            raw_samples
+            let raw_samples = read_wav_mono(&wav_path, sr)?;
+            if apply_dn {
+                denoise_audio(&raw_samples, sr, effective_denoise)
+            } else {
+                raw_samples
+            }
         };
 
         // Per-track independent chain (EQ -> Compressor) when using custom FX
@@ -598,6 +620,64 @@ mod tests {
         let peaks = compute_peaks(&read_back, 100);
         assert_eq!(peaks.len(), 100);
         assert!(peaks.iter().all(|&p| p > 0.45 && p <= 0.55));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_with_ready_buffers_matches_export_from_disk() {
+        let dir = std::env::temp_dir().join(format!("arco_export_test_{}", Uuid::new_v4()));
+        ensure_project_dir(&dir).unwrap();
+
+        // Two takes: one through custom denoise + EQ, one dry on the global bus with reverb
+        let mut project = default_project("Export test");
+        project.tracks.truncate(2);
+        project.reverb.enabled = true;
+        let mut seed = 12345_u32;
+        for (i, track) in project.tracks.iter_mut().enumerate() {
+            let samples: Vec<f32> = (0..48_000 + i * 777)
+                .map(|n| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let hiss = ((seed >> 16) as f32 / 65535.0 - 0.5) * 0.02;
+                    hiss + 0.3 * (n as f32 * 0.0577 * (i + 1) as f32).sin()
+                })
+                .collect();
+            let file_name = format!("take_{i}.wav");
+            write_wav_f32_mono(&takes_dir(&dir).join(&file_name), &samples, PROJECT_SAMPLE_RATE)
+                .unwrap();
+            let take_id = format!("take-{i}");
+            track.takes.push(Take {
+                id: take_id.clone(),
+                name: format!("Toma {i}"),
+                file_name,
+                duration_secs: samples.len() as f64 / PROJECT_SAMPLE_RATE as f64,
+                peaks: compute_peaks(&samples, WAVEFORM_BUCKETS),
+                created_at: 0,
+            });
+            track.active_take_id = Some(take_id);
+        }
+        project.tracks[0].fx.use_custom = true;
+        project.tracks[0].fx.denoise.enabled = true;
+        project.tracks[0].fx.eq.enabled = true;
+        project.tracks[0].fx.eq.high_db = 2.0;
+
+        // What the engine would hold in RAM: denoised take 0, raw take 1
+        let mut ready = HashMap::new();
+        let raw0 = read_wav_mono(&takes_dir(&dir).join("take_0.wav"), PROJECT_SAMPLE_RATE).unwrap();
+        ready.insert(
+            "take-0".to_string(),
+            Arc::new(denoise_audio(&raw0, PROJECT_SAMPLE_RATE, &project.tracks[0].fx.denoise)),
+        );
+        ready.insert(
+            "take-1".to_string(),
+            Arc::new(read_wav_mono(&takes_dir(&dir).join("take_1.wav"), PROJECT_SAMPLE_RATE).unwrap()),
+        );
+
+        let out_disk = dir.join("disk.wav");
+        let out_ready = dir.join("ready.wav");
+        export_mixdown(&dir, &project, &out_disk, true).unwrap();
+        export_mixdown_with_progress(&dir, &project, &out_ready, true, &ready, |_, _| {}).unwrap();
+        assert_eq!(fs::read(&out_disk).unwrap(), fs::read(&out_ready).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

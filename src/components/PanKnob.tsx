@@ -12,7 +12,9 @@ export function formatPan(pan: number): string {
 }
 
 export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
-  const dragRef = useRef<{ startY: number; startVal: number } | null>(null);
+  const dragRef = useRef<{ startY: number; startVal: number; lastSent: number } | null>(
+    null
+  );
 
   const clampPan = (v: number) => {
     const clamped = Math.max(-1, Math.min(1, v));
@@ -24,13 +26,25 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { startY: e.clientY, startVal: value };
+    dragRef.current = { startY: e.clientY, startVal: value, lastSent: value };
+  };
+
+  // Values snap to 5% steps: most pointer/wheel events map to the current value, and
+  // re-sending it would cost a backend update + disk save each time.
+  const emit = (next: number) => {
+    if (next !== value) onChange(next);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     const dy = dragRef.current.startY - e.clientY;
-    onChange(clampPan(dragRef.current.startVal + dy / 70));
+    // Compare against the last value sent during this drag (the prop may not have
+    // re-rendered yet between two quick pointer moves).
+    const next = clampPan(dragRef.current.startVal + dy / 70);
+    if (next !== dragRef.current.lastSent) {
+      dragRef.current.lastSent = next;
+      onChange(next);
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -43,7 +57,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.stopPropagation();
     const step = e.deltaY < 0 ? 0.05 : -0.05;
-    onChange(clampPan(value + step));
+    emit(clampPan(value + step));
   };
 
   // Sweep from -135 deg to +135 deg
@@ -78,7 +92,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
       onPointerUp={handlePointerUp}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        onChange(0);
+        emit(0);
       }}
       onWheel={handleWheel}
       onClick={(e) => e.stopPropagation()}

@@ -28,11 +28,11 @@ interface TrackRowProps {
   recordingPeaks: number[];
   bpm: number;
   beatsPerBar: number;
-  onSelect: () => void;
-  onOpenTrackFx: () => void;
-  onToggleTrackFxBypass: () => void;
-  onRecordToggle: () => void;
-  onUpdate: (patch: {
+  onSelect: (trackId: string) => void;
+  onOpenTrackFx: (trackId: string) => void;
+  onToggleTrackFxBypass: (trackId: string) => void;
+  onRecordToggle: (trackId: string) => void;
+  onUpdate: (trackId: string, patch: {
     name?: string;
     gain?: number;
     pan?: number;
@@ -41,10 +41,12 @@ interface TrackRowProps {
     offsetMs?: number;
     activeTakeId?: string | null;
   }) => void;
-  onDeleteTrack: () => void;
-  onDeleteTake: (takeId: string) => void;
+  onDeleteTrack: (trackId: string) => void;
+  onDeleteTake: (trackId: string, takeId: string) => void;
   onSeek: (secs: number) => void;
 }
+
+const NO_PEAKS: number[] = [];
 
 function gainToDbLabel(gain: number): string {
   if (gain <= 0.005) return "-∞";
@@ -53,7 +55,7 @@ function gainToDbLabel(gain: number): string {
   return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)} dB`;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+const TrackRowImpl: React.FC<TrackRowProps> = ({
   track,
   project,
   index,
@@ -71,15 +73,27 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   recordingPeaks,
   bpm,
   beatsPerBar,
-  onSelect,
-  onOpenTrackFx,
-  onToggleTrackFxBypass,
-  onRecordToggle,
-  onUpdate,
-  onDeleteTrack,
-  onDeleteTake,
+  onSelect: onSelectTrack,
+  onOpenTrackFx: onOpenTrackFxFor,
+  onToggleTrackFxBypass: onToggleTrackFxBypassFor,
+  onRecordToggle: onRecordToggleFor,
+  onUpdate: onUpdateTrack,
+  onDeleteTrack: onDeleteTrackById,
+  onDeleteTake: onDeleteTakeOf,
   onSeek,
 }) => {
+  // Parent callbacks are stable and keyed by track id so React.memo can skip this row
+  // when only unrelated telemetry changes.
+  const trackId = track.id;
+  const onSelect = () => onSelectTrack(trackId);
+  const onOpenTrackFx = () => onOpenTrackFxFor(trackId);
+  const onToggleTrackFxBypass = () => onToggleTrackFxBypassFor(trackId);
+  const onRecordToggle = () => onRecordToggleFor(trackId);
+  const onUpdate = (patch: Parameters<TrackRowProps["onUpdate"]>[1]) =>
+    onUpdateTrack(trackId, patch);
+  const onDeleteTrack = () => onDeleteTrackById(trackId);
+  const onDeleteTake = (takeId: string) => onDeleteTakeOf(trackId, takeId);
+
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -337,7 +351,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         style={laneWidthPx ? { width: laneWidthPx, minWidth: laneWidthPx } : undefined}
       >
         <WaveformCanvas
-          peaks={activeTake?.peaks ?? []}
+          peaks={activeTake?.peaks ?? NO_PEAKS}
           takeLabel={
             activeTake
               ? `${activeTake.name} · ${activeTake.durationSecs.toFixed(1)}s`
@@ -361,3 +375,5 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     </div>
   );
 };
+
+export const TrackRow = React.memo(TrackRowImpl);

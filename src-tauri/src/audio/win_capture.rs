@@ -30,6 +30,55 @@ impl Drop for WinCaptureStream {
     }
 }
 
+/// Sample encodings a shared-mode WASAPI mix format can use. Pro interfaces in RAW mode
+/// often expose 24-bit integers (3- or 4-byte containers) instead of f32.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampleKind {
+    F32,
+    I16,
+    /// 24-bit integer packed in 3 bytes.
+    I24,
+    /// 32-bit container (32-bit integers, or 24 valid bits left-justified).
+    I32,
+}
+
+impl SampleKind {
+    fn from_format(fmt: &WaveFormat) -> Option<Self> {
+        let bits = fmt.get_bitspersample();
+        match (fmt.get_subformat().ok()?, bits) {
+            (SampleType::Float, 32) => Some(SampleKind::F32),
+            (SampleType::Int, 16) => Some(SampleKind::I16),
+            (SampleType::Int, 24) => Some(SampleKind::I24),
+            (SampleType::Int, 32) => Some(SampleKind::I32),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn container_bytes(self) -> usize {
+        match self {
+            SampleKind::F32 | SampleKind::I32 => 4,
+            SampleKind::I16 => 2,
+            SampleKind::I24 => 3,
+        }
+    }
+
+    /// Decodes one little-endian sample from the start of `b` into [-1.0, 1.0].
+    #[inline]
+    fn decode(self, b: &[u8]) -> f32 {
+        match self {
+            SampleKind::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            SampleKind::I16 => i16::from_le_bytes([b[0], b[1]]) as f32 / i16::MAX as f32,
+            SampleKind::I24 => {
+                (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_607.0
+            }
+            SampleKind::I32 => {
+                (i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / i32::MAX as f64) as f32
+            }
+        }
+    }
+}
+
 fn find_wasapi_input_device(device_name: Option<&str>) -> Result<wasapi::Device> {
     let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("WASAPI enumerator: {e}"))?;
     if let Some(target) = device_name {
@@ -70,7 +119,8 @@ where
                 wasapi::AudioCaptureClient,
                 u32,
                 usize,
-                bool,
+                SampleKind,
+                usize,
             )> {
                 let device = find_wasapi_input_device(device_name.as_deref())?;
 
@@ -83,7 +133,8 @@ where
                 let mut opened = false;
                 let mut sample_rate = PROJECT_SAMPLE_RATE;
                 let mut channels = 2usize;
-                let mut is_float = true;
+                let mut kind = SampleKind::F32;
+                let mut frame_bytes = 0usize;
 
                 if raw_mode {
                     let props = AudioClientProperties::new()
@@ -102,13 +153,18 @@ where
                                 autoconvert: false,
                                 buffer_duration_hns: buf_hns,
                             };
-                            if client
-                                .initialize_client(&mix_fmt, Direction::Capture, mode_raw, None)
-                                .is_ok()
+                            // Only take the native format if we know how to decode it
+                            // (otherwise go straight to the f32 autoconvert attempt below).
+                            let native_kind = SampleKind::from_format(&mix_fmt);
+                            if native_kind.is_some()
+                                && client
+                                    .initialize_client(&mix_fmt, Direction::Capture, mode_raw, None)
+                                    .is_ok()
                             {
                                 sample_rate = sr;
                                 channels = ch as usize;
-                                is_float = matches!(mix_fmt.get_subformat(), Ok(SampleType::Float));
+                                kind = native_kind.unwrap_or(SampleKind::F32);
+                                frame_bytes = mix_fmt.get_blockalign() as usize;
                                 opened = true;
                             } else {
                                 // Re-acquire client and try RAW + autoconvert to f32
@@ -126,7 +182,8 @@ where
                                 {
                                     sample_rate = sr;
                                     channels = ch as usize;
-                                    is_float = true;
+                                    kind = SampleKind::F32;
+                                    frame_bytes = ch as usize * 4;
                                     opened = true;
                                 }
                             }
@@ -157,7 +214,8 @@ where
                         .map_err(|e| anyhow!("WASAPI initialize_client: {e}"))?;
                     sample_rate = sr;
                     channels = ch as usize;
-                    is_float = true;
+                    kind = SampleKind::F32;
+                    frame_bytes = ch as usize * 4;
                 }
 
                 let h_event = client
@@ -170,10 +228,10 @@ where
                     .start_stream()
                     .map_err(|e| anyhow!("start_stream: {e}"))?;
 
-                Ok((client, h_event, capture_client, sample_rate, channels, is_float))
+                Ok((client, h_event, capture_client, sample_rate, channels, kind, frame_bytes))
             })();
 
-            let (client, h_event, capture_client, in_sr, in_ch, is_float) = match setup {
+            let (client, h_event, capture_client, in_sr, in_ch, kind, frame_bytes) = match setup {
                 Ok(v) => {
                     let _ = init_tx.send(Ok(()));
                     v
@@ -184,8 +242,8 @@ where
                 }
             };
 
-            let bytes_per_sample = if is_float { 4usize } else { 2usize };
-            let bytes_per_frame = in_ch * bytes_per_sample;
+            let sample_bytes = kind.container_bytes();
+            let bytes_per_frame = frame_bytes.max(in_ch * sample_bytes);
             let mut raw_buf = vec![0u8; bytes_per_frame * 8192];
             let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
             let mut out_48k: Vec<f32> = Vec::with_capacity(4096);
@@ -223,22 +281,8 @@ where
 
                     for f in 0..frames_read as usize {
                         let base = f * bytes_per_frame;
-                        if is_float {
-                            for c in 0..ch_clamped {
-                                let off = base + c * 4;
-                                frame_f32[c] = f32::from_le_bytes([
-                                    raw_buf[off],
-                                    raw_buf[off + 1],
-                                    raw_buf[off + 2],
-                                    raw_buf[off + 3],
-                                ]);
-                            }
-                        } else {
-                            for c in 0..ch_clamped {
-                                let off = base + c * 2;
-                                let s = i16::from_le_bytes([raw_buf[off], raw_buf[off + 1]]);
-                                frame_f32[c] = s as f32 / i16::MAX as f32;
-                            }
+                        for c in 0..ch_clamped {
+                            frame_f32[c] = kind.decode(&raw_buf[base + c * sample_bytes..]);
                         }
 
                         let mono = extract_channel(&frame_f32[..ch_clamped], mode);
@@ -267,4 +311,25 @@ where
         stop_flag,
         join_handle: Some(join_handle),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SampleKind;
+
+    #[test]
+    fn decodes_integer_and_float_containers() {
+        assert_eq!(SampleKind::F32.decode(&0.5_f32.to_le_bytes()), 0.5);
+        assert!((SampleKind::I16.decode(&(i16::MAX / 2).to_le_bytes()) - 0.5).abs() < 1e-3);
+
+        // 24-bit packed: +half scale and -full scale
+        let half24 = (8_388_607_i32 / 2).to_le_bytes();
+        assert!((SampleKind::I24.decode(&half24[..3]) - 0.5).abs() < 1e-5);
+        let neg24 = (-8_388_608_i32).to_le_bytes();
+        assert!((SampleKind::I24.decode(&neg24[..3]) + 1.0).abs() < 1e-5);
+
+        // 24 valid bits left-justified in a 32-bit container
+        let half32 = ((8_388_607_i32 / 2) << 8).to_le_bytes();
+        assert!((SampleKind::I32.decode(&half32) - 0.5).abs() < 1e-5);
+    }
 }

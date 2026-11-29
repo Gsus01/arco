@@ -22,7 +22,7 @@ use crate::audio::{extract_channel, find_input_device, StreamingResampler};
 use crate::audio::{find_output_device, AudioConfig, InputChannelMode};
 use crate::metronome::{musical_position, sample_at, samples_per_beat, MetronomeParams};
 use crate::project::{
-    compute_peaks, now_unix_secs, pan_gains, takes_dir, write_wav_f32_mono, Take,
+    compute_peaks, now_unix_secs, takes_dir, write_wav_f32_mono, Take,
     PROJECT_SAMPLE_RATE, WAVEFORM_BUCKETS,
 };
 
@@ -53,7 +53,7 @@ impl TransportMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySnapshot {
     pub mode: TransportMode,
@@ -81,6 +81,9 @@ pub struct LoadedTrack {
     pub id: String,
     pub gain: f32,
     pub pan: f32,
+    /// Constant-power pan gains precomputed from `pan` (avoids sin/cos per sample).
+    pub pan_l: f32,
+    pub pan_r: f32,
     pub muted: bool,
     pub solo: bool,
     pub offset_samples: i64,
@@ -835,7 +838,11 @@ impl AudioEngine {
             return Ok(None);
         }
 
-        let aligned: Vec<f32> = cap.samples[cap.latency_comp_samples..].to_vec();
+        // Drop the latency-compensation head in place (no second full-length copy of the take).
+        let latency_comp_samples = cap.latency_comp_samples;
+        let mut aligned = cap.samples;
+        aligned.drain(..latency_comp_samples);
+        aligned.shrink_to_fit();
         let take_id = Uuid::new_v4().to_string();
         let short_id = &take_id[..8];
         let file_name = format!("take_{}_{}.wav", cap.take_number, short_id);
@@ -855,6 +862,15 @@ impl AudioEngine {
         };
 
         Ok(Some((cap.track_id, take, aligned)))
+    }
+
+    /// Track currently being recorded (set from `start_recording` until `stop_recording`).
+    pub fn recording_track_id(&self) -> Option<String> {
+        self.shared
+            .recording_track_id
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
     }
 
     pub fn reset_input_clip(&self) {
@@ -1129,6 +1145,17 @@ impl MasterDspState {
     /// Ensures `track_dsps` aligns 1:1 with `tracks` (reusing existing filter states per track id
     /// so tweaking a knob never resets biquad memory or pops!).
     fn sync_tracks(&mut self, tracks: &[LoadedTrack], sr: u32) {
+        // Fast path (the common case: a fader/knob tweak): same tracks in the same order.
+        // Avoids any allocation inside the real-time callback.
+        if self.track_dsps.len() == tracks.len()
+            && self
+                .track_dsps
+                .iter()
+                .zip(tracks)
+                .all(|(d, t)| d.track_id == t.id)
+        {
+            return;
+        }
         let mut next = Vec::with_capacity(tracks.len());
         for tr in tracks {
             if let Some(pos) = self.track_dsps.iter().position(|d| d.track_id == tr.id) {
@@ -1143,6 +1170,34 @@ impl MasterDspState {
             }
         }
         self.track_dsps = next;
+    }
+}
+
+/// Moves the transport from `from` to `to` from inside the audio callback, but only if
+/// nobody else (e.g. the user pressing Stop/Discard) changed the mode meanwhile.
+/// A plain `store` here could resurrect a session that was just stopped.
+#[inline]
+fn transition_mode(
+    shared: &EngineShared,
+    mode: &mut TransportMode,
+    from: TransportMode,
+    to: TransportMode,
+) {
+    let enables_capture = to == TransportMode::Recording;
+    if enables_capture {
+        shared.capture_enabled.store(true, Ordering::Release);
+    }
+    match shared
+        .mode
+        .compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire)
+    {
+        Ok(_) => *mode = to,
+        Err(actual) => {
+            if enables_capture && actual != TransportMode::Recording as u8 {
+                shared.capture_enabled.store(false, Ordering::Release);
+            }
+            *mode = TransportMode::from_u8(actual);
+        }
     }
 }
 
@@ -1179,16 +1234,19 @@ fn render_stereo_frame(
                 (0.0, 0.0)
             } else {
                 if *playhead < 0 {
-                    *mode = TransportMode::CountingIn;
-                    shared
-                        .mode
-                        .store(TransportMode::CountingIn as u8, Ordering::Release);
+                    transition_mode(
+                        shared,
+                        mode,
+                        TransportMode::PreDelay,
+                        TransportMode::CountingIn,
+                    );
                 } else {
-                    *mode = TransportMode::Recording;
-                    shared.capture_enabled.store(true, Ordering::Release);
-                    shared
-                        .mode
-                        .store(TransportMode::Recording as u8, Ordering::Release);
+                    transition_mode(
+                        shared,
+                        mode,
+                        TransportMode::PreDelay,
+                        TransportMode::Recording,
+                    );
                 }
                 (0.0, 0.0)
             }
@@ -1197,11 +1255,12 @@ fn render_stereo_frame(
             let click = sample_at(*playhead, metro_params);
             *playhead += 1;
             if *playhead >= 0 {
-                *mode = TransportMode::Recording;
-                shared.capture_enabled.store(true, Ordering::Release);
-                shared
-                    .mode
-                    .store(TransportMode::Recording as u8, Ordering::Release);
+                transition_mode(
+                    shared,
+                    mode,
+                    TransportMode::CountingIn,
+                    TransportMode::Recording,
+                );
             }
             (click, click)
         }
@@ -1225,7 +1284,7 @@ fn render_stereo_frame(
                         0.0
                     };
 
-                    let (gl, gr) = pan_gains(tr.pan);
+                    let (gl, gr) = (tr.pan_l, tr.pan_r);
 
                     if tr.fx_bypass {
                         // Track FX explicitly OFF -> 100% raw dry audio, bypasses global & custom FX
@@ -1319,310 +1378,238 @@ fn render_stereo_frame(
     }
 }
 
+/// State owned by the real-time output callback. Shared by every output sample format
+/// so the render logic exists exactly once.
+struct OutputRenderer {
+    shared: Arc<EngineShared>,
+    out_ch: usize,
+    step_ratio: f64,
+    cached_version: u64,
+    cached_sel_version: u64,
+    cached_tracks: Arc<Vec<LoadedTrack>>,
+    cached_selected_id: Option<String>,
+    cached_selected_idx: Option<usize>,
+    dsp: MasterDspState,
+    frac_accum: f64,
+    last_l: f32,
+    last_r: f32,
+}
+
+impl OutputRenderer {
+    fn new(shared: Arc<EngineShared>, out_ch: usize, out_sr: u32) -> Self {
+        Self {
+            shared,
+            out_ch: out_ch.max(1),
+            step_ratio: PROJECT_SAMPLE_RATE as f64 / out_sr.max(1) as f64,
+            cached_version: u64::MAX,
+            cached_sel_version: u64::MAX,
+            cached_tracks: Arc::new(Vec::new()),
+            cached_selected_id: None,
+            cached_selected_idx: None,
+            dsp: MasterDspState::new(PROJECT_SAMPLE_RATE),
+            frac_accum: 0.0,
+            last_l: 0.0,
+            last_r: 0.0,
+        }
+    }
+
+    fn render<T: Copy>(&mut self, data: &mut [T], to_sample: impl Fn(f32) -> T) {
+        let Self {
+            shared,
+            out_ch,
+            step_ratio,
+            cached_version,
+            cached_sel_version,
+            cached_tracks,
+            cached_selected_id,
+            cached_selected_idx,
+            dsp,
+            frac_accum,
+            last_l,
+            last_r,
+        } = self;
+        let shared: &EngineShared = shared;
+        let out_ch = *out_ch;
+        let step_ratio = *step_ratio;
+
+        if shared.reverb_reset.swap(false, Ordering::AcqRel) {
+            dsp.reset();
+        }
+
+        let mut sel_dirty = false;
+        let v = shared.tracks_version.load(Ordering::Acquire);
+        if v != *cached_version {
+            if let Ok(guard) = shared.tracks.try_lock() {
+                *cached_tracks = Arc::clone(&guard);
+                *cached_version = v;
+                dsp.sync_tracks(cached_tracks, PROJECT_SAMPLE_RATE);
+                sel_dirty = true;
+            }
+        }
+        let sv = shared.selected_track_version.load(Ordering::Acquire);
+        if sv != *cached_sel_version {
+            if let Ok(guard) = shared.selected_track_id.try_lock() {
+                *cached_selected_id = guard.clone();
+                *cached_sel_version = sv;
+                sel_dirty = true;
+            }
+        }
+        if sel_dirty {
+            *cached_selected_idx = cached_selected_id
+                .as_deref()
+                .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
+        }
+
+        let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
+        if mode == TransportMode::Stopped {
+            data.fill(to_sample(0.0));
+            shared.output_peak_l_bits.store(0, Ordering::Relaxed);
+            shared.output_peak_r_bits.store(0, Ordering::Relaxed);
+            shared.track_gr_bits.store(0, Ordering::Relaxed);
+            shared.master_gr_bits.store(0, Ordering::Relaxed);
+            return;
+        }
+
+        let playhead_start = shared.playhead.load(Ordering::Acquire);
+        let preview_start = shared.preview_playhead.load(Ordering::Acquire);
+        let pre_delay_start = shared.pre_delay_remaining_samples.load(Ordering::Acquire);
+        let mut playhead = playhead_start;
+        let mut preview_playhead = preview_start;
+        let mut pre_delay_rem = pre_delay_start;
+        let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
+        let metro_params = shared.metronome_params();
+        let fx_bypass = shared.fx_bypass.load(Ordering::Relaxed);
+        let reverb_settings = shared.reverb_settings();
+        let master_eq = shared.master_eq_settings();
+        let master_comp = shared.master_comp_settings();
+        let tracks: &[LoadedTrack] = cached_tracks;
+        let selected_idx = *cached_selected_idx;
+        let any_solo = tracks.iter().any(|t| t.solo);
+        let identity_rate = (step_ratio - 1.0).abs() < 1e-6;
+
+        let mut peak_l = 0.0_f32;
+        let mut peak_r = 0.0_f32;
+        let mut track_gr = 0.0_f32;
+        let mut master_gr = 0.0_f32;
+
+        for frame in data.chunks_exact_mut(out_ch) {
+            let (l, r) = if identity_rate {
+                render_stereo_frame(
+                    shared,
+                    tracks,
+                    dsp,
+                    selected_idx,
+                    &mut mode,
+                    &mut playhead,
+                    &mut preview_playhead,
+                    &mut pre_delay_rem,
+                    metro_enabled,
+                    &metro_params,
+                    any_solo,
+                    fx_bypass,
+                    reverb_settings,
+                    master_eq,
+                    master_comp,
+                    &mut track_gr,
+                    &mut master_gr,
+                )
+            } else {
+                *frac_accum += step_ratio;
+                while *frac_accum >= 1.0 {
+                    let (nl, nr) = render_stereo_frame(
+                        shared,
+                        tracks,
+                        dsp,
+                        selected_idx,
+                        &mut mode,
+                        &mut playhead,
+                        &mut preview_playhead,
+                        &mut pre_delay_rem,
+                        metro_enabled,
+                        &metro_params,
+                        any_solo,
+                        fx_bypass,
+                        reverb_settings,
+                        master_eq,
+                        master_comp,
+                        &mut track_gr,
+                        &mut master_gr,
+                    );
+                    *last_l = nl;
+                    *last_r = nr;
+                    *frac_accum -= 1.0;
+                }
+                (*last_l, *last_r)
+            };
+
+            peak_l = peak_l.max(l.abs());
+            peak_r = peak_r.max(r.abs());
+
+            if out_ch == 1 {
+                frame[0] = to_sample((l + r) * 0.5);
+            } else {
+                frame[0] = to_sample(l);
+                frame[1] = to_sample(r);
+                for extra in frame.iter_mut().skip(2) {
+                    *extra = to_sample(0.0);
+                }
+            }
+        }
+
+        // Publish the advanced positions only if no control thread (seek, stop, start of a
+        // recording) wrote a new value while this buffer was rendering. A plain store here
+        // would silently overwrite a user seek or the start of a count-in.
+        let _ = shared.playhead.compare_exchange(
+            playhead_start,
+            playhead,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        let _ = shared.preview_playhead.compare_exchange(
+            preview_start,
+            preview_playhead,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        let _ = shared.pre_delay_remaining_samples.compare_exchange(
+            pre_delay_start,
+            pre_delay_rem,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        shared
+            .output_peak_l_bits
+            .store(peak_l.to_bits(), Ordering::Relaxed);
+        shared
+            .output_peak_r_bits
+            .store(peak_r.to_bits(), Ordering::Relaxed);
+        shared
+            .track_gr_bits
+            .store(track_gr.to_bits(), Ordering::Relaxed);
+        shared
+            .master_gr_bits
+            .store(master_gr.to_bits(), Ordering::Relaxed);
+    }
+}
+
 fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Result<cpal::Stream> {
     let cfg = device.default_output_config()?;
     let out_sr = cfg.sample_rate().0;
     let out_ch = cfg.channels() as usize;
     let stream_cfg: cpal::StreamConfig = cfg.clone().into();
-    let step_ratio = PROJECT_SAMPLE_RATE as f64 / out_sr.max(1) as f64;
-
-    let mut cached_version = u64::MAX;
-    let mut cached_sel_version = u64::MAX;
-    let mut cached_tracks: Arc<Vec<LoadedTrack>> = Arc::new(Vec::new());
-    let mut cached_selected_id: Option<String> = None;
-    let mut cached_selected_idx: Option<usize> = None;
-    let mut dsp = MasterDspState::new(PROJECT_SAMPLE_RATE);
-    let mut frac_accum = 0.0_f64;
-    let mut last_l = 0.0_f32;
-    let mut last_r = 0.0_f32;
+    let mut renderer = OutputRenderer::new(shared, out_ch, out_sr);
 
     let stream = match cfg.sample_format() {
         SampleFormat::F32 => device.build_output_stream(
             &stream_cfg,
-            move |data: &mut [f32], _| {
-                if shared.reverb_reset.swap(false, Ordering::AcqRel) {
-                    dsp.reset();
-                }
-
-                let mut sel_dirty = false;
-                let v = shared.tracks_version.load(Ordering::Acquire);
-                if v != cached_version {
-                    if let Ok(guard) = shared.tracks.try_lock() {
-                        cached_tracks = Arc::clone(&guard);
-                        cached_version = v;
-                        dsp.sync_tracks(&cached_tracks, PROJECT_SAMPLE_RATE);
-                        sel_dirty = true;
-                    }
-                }
-                let sv = shared.selected_track_version.load(Ordering::Acquire);
-                if sv != cached_sel_version {
-                    if let Ok(guard) = shared.selected_track_id.try_lock() {
-                        cached_selected_id = guard.clone();
-                        cached_sel_version = sv;
-                        sel_dirty = true;
-                    }
-                }
-                if sel_dirty {
-                    cached_selected_idx = cached_selected_id
-                        .as_deref()
-                        .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
-                }
-
-                let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
-                if mode == TransportMode::Stopped {
-                    data.fill(0.0);
-                    shared.output_peak_l_bits.store(0, Ordering::Relaxed);
-                    shared.output_peak_r_bits.store(0, Ordering::Relaxed);
-                    shared.track_gr_bits.store(0, Ordering::Relaxed);
-                    shared.master_gr_bits.store(0, Ordering::Relaxed);
-                    return;
-                }
-
-                let mut playhead = shared.playhead.load(Ordering::Acquire);
-                let mut preview_playhead = shared.preview_playhead.load(Ordering::Acquire);
-                let mut pre_delay_rem = shared.pre_delay_remaining_samples.load(Ordering::Acquire);
-                let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
-                let metro_params = shared.metronome_params();
-                let fx_bypass = shared.fx_bypass.load(Ordering::Relaxed);
-                let reverb_settings = shared.reverb_settings();
-                let master_eq = shared.master_eq_settings();
-                let master_comp = shared.master_comp_settings();
-                let any_solo = cached_tracks.iter().any(|t| t.solo);
-
-                let mut peak_l = 0.0_f32;
-                let mut peak_r = 0.0_f32;
-                let mut track_gr = 0.0_f32;
-                let mut master_gr = 0.0_f32;
-
-                for frame in data.chunks_exact_mut(out_ch) {
-                    let (l, r) = if (step_ratio - 1.0).abs() < 1e-6 {
-                        render_stereo_frame(
-                            &shared,
-                            &cached_tracks,
-                            &mut dsp,
-                            cached_selected_idx,
-                            &mut mode,
-                            &mut playhead,
-                            &mut preview_playhead,
-                            &mut pre_delay_rem,
-                            metro_enabled,
-                            &metro_params,
-                            any_solo,
-                            fx_bypass,
-                            reverb_settings,
-                            master_eq,
-                            master_comp,
-                            &mut track_gr,
-                            &mut master_gr,
-                        )
-                    } else {
-                        frac_accum += step_ratio;
-                        while frac_accum >= 1.0 {
-                            let (nl, nr) = render_stereo_frame(
-                                &shared,
-                                &cached_tracks,
-                                &mut dsp,
-                                cached_selected_idx,
-                                &mut mode,
-                                &mut playhead,
-                                &mut preview_playhead,
-                                &mut pre_delay_rem,
-                                metro_enabled,
-                                &metro_params,
-                                any_solo,
-                                fx_bypass,
-                                reverb_settings,
-                                master_eq,
-                                master_comp,
-                                &mut track_gr,
-                                &mut master_gr,
-                            );
-                            last_l = nl;
-                            last_r = nr;
-                            frac_accum -= 1.0;
-                        }
-                        (last_l, last_r)
-                    };
-
-                    peak_l = peak_l.max(l.abs());
-                    peak_r = peak_r.max(r.abs());
-
-                    if out_ch == 1 {
-                        frame[0] = (l + r) * 0.5;
-                    } else {
-                        frame[0] = l;
-                        frame[1] = r;
-                        for extra in frame.iter_mut().skip(2) {
-                            *extra = 0.0;
-                        }
-                    }
-                }
-
-                shared.playhead.store(playhead, Ordering::Release);
-                shared
-                    .preview_playhead
-                    .store(preview_playhead, Ordering::Release);
-                shared
-                    .pre_delay_remaining_samples
-                    .store(pre_delay_rem, Ordering::Release);
-                shared
-                    .output_peak_l_bits
-                    .store(peak_l.to_bits(), Ordering::Relaxed);
-                shared
-                    .output_peak_r_bits
-                    .store(peak_r.to_bits(), Ordering::Relaxed);
-                shared
-                    .track_gr_bits
-                    .store(track_gr.to_bits(), Ordering::Relaxed);
-                shared
-                    .master_gr_bits
-                    .store(master_gr.to_bits(), Ordering::Relaxed);
-            },
+            move |data: &mut [f32], _| renderer.render(data, |s| s),
             |err| eprintln!("[Arco] Output callback error: {err}"),
             None,
         )?,
         SampleFormat::I16 => device.build_output_stream(
             &stream_cfg,
             move |data: &mut [i16], _| {
-                if shared.reverb_reset.swap(false, Ordering::AcqRel) {
-                    dsp.reset();
-                }
-
-                let mut sel_dirty = false;
-                let v = shared.tracks_version.load(Ordering::Acquire);
-                if v != cached_version {
-                    if let Ok(guard) = shared.tracks.try_lock() {
-                        cached_tracks = Arc::clone(&guard);
-                        cached_version = v;
-                        dsp.sync_tracks(&cached_tracks, PROJECT_SAMPLE_RATE);
-                        sel_dirty = true;
-                    }
-                }
-                let sv = shared.selected_track_version.load(Ordering::Acquire);
-                if sv != cached_sel_version {
-                    if let Ok(guard) = shared.selected_track_id.try_lock() {
-                        cached_selected_id = guard.clone();
-                        cached_sel_version = sv;
-                        sel_dirty = true;
-                    }
-                }
-                if sel_dirty {
-                    cached_selected_idx = cached_selected_id
-                        .as_deref()
-                        .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
-                }
-
-                let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
-                if mode == TransportMode::Stopped {
-                    data.fill(0);
-                    shared.output_peak_l_bits.store(0, Ordering::Relaxed);
-                    shared.output_peak_r_bits.store(0, Ordering::Relaxed);
-                    shared.track_gr_bits.store(0, Ordering::Relaxed);
-                    shared.master_gr_bits.store(0, Ordering::Relaxed);
-                    return;
-                }
-
-                let mut playhead = shared.playhead.load(Ordering::Acquire);
-                let mut preview_playhead = shared.preview_playhead.load(Ordering::Acquire);
-                let mut pre_delay_rem = shared.pre_delay_remaining_samples.load(Ordering::Acquire);
-                let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
-                let metro_params = shared.metronome_params();
-                let fx_bypass = shared.fx_bypass.load(Ordering::Relaxed);
-                let reverb_settings = shared.reverb_settings();
-                let master_eq = shared.master_eq_settings();
-                let master_comp = shared.master_comp_settings();
-                let any_solo = cached_tracks.iter().any(|t| t.solo);
-
-                let mut peak_l = 0.0_f32;
-                let mut peak_r = 0.0_f32;
-                let mut track_gr = 0.0_f32;
-                let mut master_gr = 0.0_f32;
-
-                for frame in data.chunks_exact_mut(out_ch) {
-                    let (l, r) = if (step_ratio - 1.0).abs() < 1e-6 {
-                        render_stereo_frame(
-                            &shared,
-                            &cached_tracks,
-                            &mut dsp,
-                            cached_selected_idx,
-                            &mut mode,
-                            &mut playhead,
-                            &mut preview_playhead,
-                            &mut pre_delay_rem,
-                            metro_enabled,
-                            &metro_params,
-                            any_solo,
-                            fx_bypass,
-                            reverb_settings,
-                            master_eq,
-                            master_comp,
-                            &mut track_gr,
-                            &mut master_gr,
-                        )
-                    } else {
-                        frac_accum += step_ratio;
-                        while frac_accum >= 1.0 {
-                            let (nl, nr) = render_stereo_frame(
-                                &shared,
-                                &cached_tracks,
-                                &mut dsp,
-                                cached_selected_idx,
-                                &mut mode,
-                                &mut playhead,
-                                &mut preview_playhead,
-                                &mut pre_delay_rem,
-                                metro_enabled,
-                                &metro_params,
-                                any_solo,
-                                fx_bypass,
-                                reverb_settings,
-                                master_eq,
-                                master_comp,
-                                &mut track_gr,
-                                &mut master_gr,
-                            );
-                            last_l = nl;
-                            last_r = nr;
-                            frac_accum -= 1.0;
-                        }
-                        (last_l, last_r)
-                    };
-
-                    peak_l = peak_l.max(l.abs());
-                    peak_r = peak_r.max(r.abs());
-
-                    let li = (l.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    let ri = (r.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    if out_ch == 1 {
-                        frame[0] = (((l + r) * 0.5).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    } else {
-                        frame[0] = li;
-                        frame[1] = ri;
-                        for extra in frame.iter_mut().skip(2) {
-                            *extra = 0;
-                        }
-                    }
-                }
-
-                shared.playhead.store(playhead, Ordering::Release);
-                shared
-                    .preview_playhead
-                    .store(preview_playhead, Ordering::Release);
-                shared
-                    .pre_delay_remaining_samples
-                    .store(pre_delay_rem, Ordering::Release);
-                shared
-                    .output_peak_l_bits
-                    .store(peak_l.to_bits(), Ordering::Relaxed);
-                shared
-                    .output_peak_r_bits
-                    .store(peak_r.to_bits(), Ordering::Relaxed);
-                shared
-                    .track_gr_bits
-                    .store(track_gr.to_bits(), Ordering::Relaxed);
-                shared
-                    .master_gr_bits
-                    .store(master_gr.to_bits(), Ordering::Relaxed);
+                renderer.render(data, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
             },
             |err| eprintln!("[Arco] Output callback error: {err}"),
             None,
@@ -1631,4 +1618,93 @@ fn build_output_stream(device: &cpal::Device, shared: Arc<EngineShared>) -> Resu
     };
 
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone_track(id: &str, len: usize) -> LoadedTrack {
+        let (pan_l, pan_r) = crate::project::pan_gains(0.0);
+        LoadedTrack {
+            id: id.to_string(),
+            gain: 1.0,
+            pan: 0.0,
+            pan_l,
+            pan_r,
+            muted: false,
+            solo: false,
+            offset_samples: 0,
+            fx_bypass: true,
+            use_custom: false,
+            reverb: ReverbSettings::default(),
+            eq: EqSettings::default(),
+            compressor: CompressorSettings::default(),
+            samples: Arc::new(vec![0.5; len]),
+        }
+    }
+
+    #[test]
+    fn callback_transition_never_resurrects_a_stopped_session() {
+        let shared = EngineShared::new();
+        // User pressed Stop while the callback was about to leave the count-in.
+        shared
+            .mode
+            .store(TransportMode::Stopped as u8, Ordering::Release);
+        let mut local = TransportMode::CountingIn;
+        transition_mode(
+            &shared,
+            &mut local,
+            TransportMode::CountingIn,
+            TransportMode::Recording,
+        );
+        assert_eq!(local, TransportMode::Stopped);
+        assert_eq!(shared.mode.load(Ordering::Acquire), TransportMode::Stopped as u8);
+        assert!(!shared.capture_enabled.load(Ordering::Acquire));
+
+        // Normal path still works.
+        shared
+            .mode
+            .store(TransportMode::CountingIn as u8, Ordering::Release);
+        let mut local = TransportMode::CountingIn;
+        transition_mode(
+            &shared,
+            &mut local,
+            TransportMode::CountingIn,
+            TransportMode::Recording,
+        );
+        assert_eq!(local, TransportMode::Recording);
+        assert!(shared.capture_enabled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn renderer_plays_tracks_for_f32_and_i16_and_advances_playhead() {
+        let shared = Arc::new(EngineShared::new());
+        *shared.tracks.lock().unwrap() = Arc::new(vec![tone_track("a", 48_000)]);
+        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.metronome_enabled.store(false, Ordering::Relaxed);
+        shared
+            .mode
+            .store(TransportMode::Playing as u8, Ordering::Release);
+
+        let mut r = OutputRenderer::new(Arc::clone(&shared), 2, PROJECT_SAMPLE_RATE);
+        let mut buf = vec![0.0_f32; 512];
+        r.render(&mut buf, |s| s);
+        assert_eq!(shared.playhead.load(Ordering::Acquire), 256);
+        let expected = 0.5 * crate::project::pan_gains(0.0).0;
+        assert!(buf.iter().all(|&s| (s - expected).abs() < 1e-6));
+
+        let mut buf16 = vec![0_i16; 512];
+        r.render(&mut buf16, |s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+        assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
+        assert!(buf16.iter().all(|&s| s == (expected * i16::MAX as f32) as i16));
+
+        // Stopped => silence and the playhead stays put.
+        shared
+            .mode
+            .store(TransportMode::Stopped as u8, Ordering::Release);
+        r.render(&mut buf, |s| s);
+        assert!(buf.iter().all(|&s| s == 0.0));
+        assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
+    }
 }

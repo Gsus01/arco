@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
@@ -19,8 +19,8 @@ use crate::audio::reverb::ReverbSettings;
 use crate::audio::{list_audio_devices, AudioConfig, AudioDeviceList};
 use crate::project::{
     default_project, default_projects_root, ensure_project_dir, export_mixdown_with_progress,
-    load_project, now_unix_secs, project_json_path, read_wav_mono, save_project, takes_dir,
-    ExportSummary, Project, Track, PROJECT_SAMPLE_RATE,
+    load_project, now_unix_secs, pan_gains, project_json_path, read_wav_mono, save_project,
+    takes_dir, ExportSummary, Project, Track, PROJECT_SAMPLE_RATE,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,16 +59,37 @@ fn denoise_cache_key(d: &DenoiseSettings) -> String {
     )
 }
 
+/// Denoised buffers kept in RAM beyond the ones the current project is actually using
+/// (~256 MB of f32). Entries the project uses are never evicted.
+const DENOISE_CACHE_BUDGET_SAMPLES: usize = 64 * 1024 * 1024;
+const DENOISE_CACHE_MAX_ENTRIES: usize = 36;
+
+type DenoiseKey = (String, String);
+
 pub struct AppStateInner {
     pub project_dir: Mutex<PathBuf>,
     pub project: Mutex<Project>,
-    /// Serializes background disk saves so rapid slider edits never race on Windows.
+    /// Held by the thread currently flushing background saves; lets rapid slider edits
+    /// collapse into a single disk write instead of one write per event.
     pub save_mutex: Mutex<()>,
+    /// A background save was requested and has not been written yet.
+    pub save_dirty: AtomicBool,
+    /// Monotonic id of project snapshots, taken while holding the `project` lock, so a
+    /// snapshot with a higher id is never older than one with a lower id.
+    pub snapshot_seq: AtomicU64,
+    /// Serializes every write of project.json (dir + snapshot id of the last write) so
+    /// concurrent saves never race on the temp file nor overwrite newer data with older.
+    pub disk_writer: Mutex<Option<(PathBuf, u64)>>,
     /// Untouched raw take audio buffers (48 kHz mono f32).
     pub take_buffers: Mutex<HashMap<String, Arc<Vec<f32>>>>,
     /// Non-destructive denoised cache keyed by `(take_id, denoise_cache_key)`.
-    pub denoised_cache: Mutex<HashMap<(String, String), Arc<Vec<f32>>>>,
-    /// Monotonic counter so rapid slider drags cancel stale background denoise passes.
+    pub denoised_cache: Mutex<HashMap<DenoiseKey, Arc<Vec<f32>>>>,
+    /// Denoise passes currently being computed, so overlapping syncs (e.g. a fader drag while
+    /// a take is being denoised) never start the same heavy FFT job twice.
+    pub denoise_inflight: Mutex<HashSet<DenoiseKey>>,
+    /// Signalled whenever passes leave `denoise_inflight`.
+    pub denoise_done: Condvar,
+    /// Monotonic counter so an older sync never overrides the engine state of a newer one.
     pub sync_generation: AtomicU64,
     pub engine: AudioEngine,
 }
@@ -94,25 +115,119 @@ impl AppState {
             project_dir: Mutex::new(default_dir),
             project: Mutex::new(project),
             save_mutex: Mutex::new(()),
+            save_dirty: AtomicBool::new(false),
+            snapshot_seq: AtomicU64::new(0),
+            disk_writer: Mutex::new(None),
             take_buffers: Mutex::new(HashMap::new()),
             denoised_cache: Mutex::new(HashMap::new()),
+            denoise_inflight: Mutex::new(HashSet::new()),
+            denoise_done: Condvar::new(),
             sync_generation: AtomicU64::new(0),
             engine,
         });
-        let state = Self(inner);
-        state.0.sync_engine(None, None);
-        state
+        // Loading the takes into the engine (WAV decoding + any denoise pass) happens in the
+        // background once the window is up (see `lib.rs`) so startup never waits on disk/FFT.
+        Self(inner)
     }
 }
 
 impl AppStateInner {
-    /// Serializes saving the latest in-memory project snapshot to disk.
-    pub fn save_current_project(&self) {
-        let _guard = self.save_mutex.lock().unwrap();
-        let dir = self.project_dir.lock().unwrap().clone();
-        let latest = self.project.lock().unwrap().clone();
-        let _ = save_project(&dir, &latest);
+    /// Writes a project snapshot taken while holding the `project` lock (`p` is the guarded
+    /// value). Use this instead of `save_project` for the live project.
+    pub fn save_locked_project(&self, dir: &Path, p: &Project) -> anyhow::Result<()> {
+        let seq = self.snapshot_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.write_snapshot(dir, p, seq)
     }
+
+    fn write_snapshot(&self, dir: &Path, p: &Project, seq: u64) -> anyhow::Result<()> {
+        let mut last = self
+            .disk_writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((last_dir, last_seq)) = last.as_ref() {
+            if last_dir.as_path() == dir && seq <= *last_seq {
+                // A newer snapshot of this project is already on disk.
+                return Ok(());
+            }
+        }
+        save_project(dir, p)?;
+        *last = Some((dir.to_path_buf(), seq));
+        Ok(())
+    }
+
+    /// Saves the latest in-memory project to disk. Concurrent requests coalesce: if another
+    /// thread is already flushing, it will also write the state this caller just produced.
+    pub fn save_current_project(&self) {
+        self.save_dirty.store(true, Ordering::Release);
+        loop {
+            let guard = match self.save_mutex.try_lock() {
+                Ok(g) => g,
+                Err(TryLockError::Poisoned(p)) => p.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            while self.save_dirty.swap(false, Ordering::AcqRel) {
+                let dir = self.project_dir.lock().unwrap().clone();
+                let (latest, seq) = {
+                    let p = self.project.lock().unwrap();
+                    (p.clone(), self.snapshot_seq.fetch_add(1, Ordering::AcqRel) + 1)
+                };
+                let _ = self.write_snapshot(&dir, &latest, seq);
+            }
+            drop(guard);
+            // A request may have arrived between our last check and releasing the lock.
+            if !self.save_dirty.load(Ordering::Acquire) {
+                return;
+            }
+        }
+    }
+
+    /// Buffers already in RAM that the export can use as-is (per active take id): the
+    /// denoised version when the take's effective denoise is on and cached for the current
+    /// settings, otherwise the raw take. Saves re-reading every WAV and re-running denoise.
+    pub fn export_ready_buffers(&self, project: &Project) -> HashMap<String, Arc<Vec<f32>>> {
+        let mut ready = HashMap::new();
+        if project.sample_rate != PROJECT_SAMPLE_RATE {
+            return ready; // cached buffers are at 48 kHz; let the export decode from disk
+        }
+        let raw = self.take_buffers.lock().unwrap();
+        let dn = self.denoised_cache.lock().unwrap();
+        for track in &project.tracks {
+            let Some(take_id) = track.active_take_id.as_ref() else {
+                continue;
+            };
+            // Same rule as the export / engine: which denoise settings apply to this track.
+            let apply_dn = if track.fx.bypass {
+                false
+            } else if track.fx.use_custom {
+                track.fx.denoise.enabled
+            } else {
+                !project.fx_bypass && project.denoise.enabled
+            };
+            let buf = if apply_dn {
+                let eff = if track.fx.use_custom {
+                    &track.fx.denoise
+                } else {
+                    &project.denoise
+                };
+                dn.get(&(take_id.clone(), denoise_cache_key(eff)))
+            } else {
+                raw.get(take_id)
+            };
+            if let Some(buf) = buf {
+                if !buf.is_empty() {
+                    ready.insert(take_id.clone(), Arc::clone(buf));
+                }
+            }
+        }
+        ready
+    }
+
+    fn emit_fx_busy(&self, app: Option<&AppHandle>, busy: bool) {
+        if let Some(h) = app {
+            let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy });
+        }
+    }
+
     /// Synchronizes transport settings, master FX, per-track FX, and track buffers with the RT engine.
     /// Multi-track FFT denoising runs in parallel across CPU cores OUTSIDE all mutexes and emits
     /// `arco:fx-processing` so the UI shows a smooth spinner without ever stalling.
@@ -121,6 +236,15 @@ impl AppStateInner {
 
         let dir = self.project_dir.lock().unwrap().clone();
         let project = self.project.lock().unwrap().clone();
+
+        // While a take is being recorded its track must stay muted even when this sync was
+        // triggered by an unrelated edit, or the previous take would play into the mic.
+        let engine_rec_id = if recording_track_id.is_none() {
+            self.engine.recording_track_id()
+        } else {
+            None
+        };
+        let effective_rec_id = recording_track_id.or(engine_rec_id.as_deref());
 
         self.engine.update_transport_settings(
             project.bpm,
@@ -152,10 +276,13 @@ impl AppStateInner {
                 match read_wav_mono(&path, PROJECT_SAMPLE_RATE) {
                     Ok(data) => {
                         let arc = Arc::new(data);
-                        self.take_buffers
-                            .lock()
-                            .unwrap()
-                            .insert(take_id.clone(), Arc::clone(&arc));
+                        // Don't repopulate the cache with a project that was closed meanwhile.
+                        if *self.project_dir.lock().unwrap() == dir {
+                            self.take_buffers
+                                .lock()
+                                .unwrap()
+                                .insert(take_id.clone(), Arc::clone(&arc));
+                        }
                         arc
                     }
                     Err(_) => Arc::new(Vec::new()),
@@ -167,10 +294,14 @@ impl AppStateInner {
         }
 
         let mut resolved: Vec<Arc<Vec<f32>>> = Vec::with_capacity(project.tracks.len());
-        let mut jobs: Vec<(usize, String, String, Arc<Vec<f32>>, DenoiseSettings)> = Vec::new();
+        let mut jobs: Vec<(usize, DenoiseKey, Arc<Vec<f32>>, DenoiseSettings)> = Vec::new();
+        let mut waits: Vec<(usize, DenoiseKey)> = Vec::new();
+        // Denoised buffers the current project needs (never evicted from the cache).
+        let mut wanted: HashSet<DenoiseKey> = HashSet::new();
 
         {
             let dn_guard = self.denoised_cache.lock().unwrap();
+            let mut inflight = self.denoise_inflight.lock().unwrap();
             for (idx, (track, raw_opt)) in
                 project.tracks.iter().zip(raw_per_track.iter()).enumerate()
             {
@@ -195,88 +326,110 @@ impl AppStateInner {
                     resolved.push(Arc::clone(raw_arc));
                     continue;
                 }
-                let key = denoise_cache_key(eff_dn);
-                if let Some(hit) = dn_guard.get(&(take_id.clone(), key.clone())) {
+                let cache_key: DenoiseKey = (take_id.clone(), denoise_cache_key(eff_dn));
+                if let Some(hit) = dn_guard.get(&cache_key) {
                     resolved.push(Arc::clone(hit));
                 } else {
                     resolved.push(Arc::clone(raw_arc));
-                    jobs.push((
-                        idx,
-                        take_id.clone(),
-                        key,
-                        Arc::clone(raw_arc),
-                        eff_dn.clone(),
-                    ));
+                    if inflight.insert(cache_key.clone()) {
+                        jobs.push((idx, cache_key.clone(), Arc::clone(raw_arc), eff_dn.clone()));
+                    } else {
+                        // Another sync is already computing this exact pass: wait for it
+                        // below instead of computing it a second time.
+                        waits.push((idx, cache_key.clone()));
+                    }
                 }
+                wanted.insert(cache_key);
             }
+        }
+
+        if !jobs.is_empty() || !waits.is_empty() {
+            self.emit_fx_busy(app, true);
         }
 
         // Compute cache misses in parallel across CPU cores outside all locks
         if !jobs.is_empty() {
-            if let Some(h) = app {
-                let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: true });
-            }
-
-            let results: Vec<(usize, String, String, Option<Arc<Vec<f32>>>)> =
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = jobs
-                        .into_iter()
-                        .map(|(idx, take_id, key, raw_arc, eff_dn)| {
-                            let gen_ref = &self.sync_generation;
-                            s.spawn(move || {
-                                if gen_ref.load(Ordering::Acquire) != my_gen {
-                                    return (idx, take_id, key, None);
-                                }
-                                let clean =
-                                    Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
-                                (idx, take_id, key, Some(clean))
-                            })
+            let job_keys: Vec<DenoiseKey> = jobs.iter().map(|j| j.1.clone()).collect();
+            let results: Vec<(usize, DenoiseKey, Arc<Vec<f32>>)> = std::thread::scope(|s| {
+                let handles: Vec<_> = jobs
+                    .into_iter()
+                    .map(|(idx, cache_key, raw_arc, eff_dn)| {
+                        s.spawn(move || {
+                            let clean =
+                                Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
+                            (idx, cache_key, clean)
                         })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .filter_map(|h| h.join().ok())
-                        .collect()
-                });
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok())
+                    .collect()
+            });
 
-            if self.sync_generation.load(Ordering::Acquire) != my_gen {
-                // A newer generation is already running and will clear busy when it completes
-                return;
-            }
-
+            let still_current = self.sync_generation.load(Ordering::Acquire) == my_gen;
+            let same_project = *self.project_dir.lock().unwrap() == dir;
             {
+                // Results are valid for their (take, settings) key whatever the generation,
+                // so keep them: newer syncs with the same settings wait for / reuse them.
                 let mut dn_guard = self.denoised_cache.lock().unwrap();
-                if dn_guard.len() + results.len() > 36 {
-                    dn_guard.clear();
-                }
-                for (idx, take_id, key, opt_clean) in results {
-                    if let Some(clean) = opt_clean {
-                        resolved[idx] = Arc::clone(&clean);
-                        dn_guard.insert((take_id, key), clean);
+                for (idx, cache_key, clean) in results {
+                    resolved[idx] = Arc::clone(&clean);
+                    if same_project {
+                        dn_guard.insert(cache_key, clean);
                     }
                 }
+                if still_current {
+                    let total_samples: usize = dn_guard.values().map(|v| v.len()).sum();
+                    if dn_guard.len() > DENOISE_CACHE_MAX_ENTRIES
+                        || total_samples > DENOISE_CACHE_BUDGET_SAMPLES
+                    {
+                        dn_guard.retain(|k, _| wanted.contains(k));
+                    }
+                }
+                let mut inflight = self.denoise_inflight.lock().unwrap();
+                for k in &job_keys {
+                    inflight.remove(k);
+                }
             }
+            self.denoise_done.notify_all();
+        }
 
-            if let Some(h) = app {
-                let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: false });
+        if !waits.is_empty() {
+            {
+                let mut inflight = self.denoise_inflight.lock().unwrap();
+                while waits.iter().any(|(_, k)| inflight.contains(k)) {
+                    inflight = self.denoise_done.wait(inflight).unwrap();
+                }
             }
-        } else if let Some(h) = app {
-            let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy: false });
+            let dn_guard = self.denoised_cache.lock().unwrap();
+            for (idx, k) in &waits {
+                if let Some(hit) = dn_guard.get(k) {
+                    resolved[*idx] = Arc::clone(hit);
+                }
+            }
         }
 
         if self.sync_generation.load(Ordering::Acquire) != my_gen {
+            // A newer sync owns the engine state (and the busy indicator) now.
             return;
         }
 
+        let busy = !self.denoise_inflight.lock().unwrap().is_empty();
+        self.emit_fx_busy(app, busy);
+
         let mut loaded = Vec::with_capacity(project.tracks.len());
         for (track, samples) in project.tracks.iter().zip(resolved.into_iter()) {
-            let is_rec_target = recording_track_id == Some(track.id.as_str());
+            let is_rec_target = effective_rec_id == Some(track.id.as_str());
             let offset_samples =
                 ((track.offset_ms as f64 / 1000.0) * PROJECT_SAMPLE_RATE as f64).round() as i64;
+            let (pan_l, pan_r) = pan_gains(track.pan);
             loaded.push(LoadedTrack {
                 id: track.id.clone(),
                 gain: track.gain,
                 pan: track.pan,
+                pan_l,
+                pan_r,
                 muted: track.muted || is_rec_target,
                 solo: if is_rec_target { false } else { track.solo },
                 offset_samples,
@@ -610,7 +763,7 @@ pub async fn capture_noise_profile(
                 p.denoise.profile_meta = Some(meta);
                 p.denoise.enabled = true;
             }
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
             p.clone()
         };
         Ok::<Project, String>(updated)
@@ -729,7 +882,7 @@ pub async fn delete_track(
                     let _ = fs::remove_file(takes_dir(&dir).join(&take.file_name));
                 }
             }
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
             p.clone()
         };
 
@@ -748,6 +901,14 @@ pub async fn update_track(
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
+    // Renaming a track does not change what the engine plays: skip the engine re-sync.
+    let needs_engine_sync = patch.gain.is_some()
+        || patch.pan.is_some()
+        || patch.muted.is_some()
+        || patch.solo.is_some()
+        || patch.offset_ms.is_some()
+        || patch.active_take_id.is_some()
+        || patch.fx.is_some();
     let updated = {
         let mut p = inner.project.lock().unwrap();
         let g_rev = p.reverb;
@@ -846,7 +1007,9 @@ pub async fn update_track(
     let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         inner_bg.save_current_project();
-        inner_bg.sync_engine(None, Some(&app_bg));
+        if needs_engine_sync {
+            inner_bg.sync_engine(None, Some(&app_bg));
+        }
     });
 
     Ok(ui_proj)
@@ -883,7 +1046,7 @@ pub async fn delete_take(
                     track.active_take_id = track.takes.last().map(|t| t.id.clone());
                 }
             }
-            save_project(&dir, &p).map_err(|e| e.to_string())?;
+            inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
             p.clone()
         };
 
@@ -989,7 +1152,7 @@ pub async fn transport_stop_record(
                     track.takes.push(take);
                     track.active_take_id = Some(take_id);
                 }
-                save_project(&dir, &p).map_err(|e| e.to_string())?;
+                inner.save_locked_project(&dir, &p).map_err(|e| e.to_string())?;
             }
             p.clone()
         };
@@ -1054,11 +1217,13 @@ pub async fn export_project_wav(
     tauri::async_runtime::spawn_blocking(move || {
         let dir = inner.project_dir.lock().unwrap().clone();
         let project = inner.project.lock().unwrap().clone();
+        let ready = inner.export_ready_buffers(&project);
         export_mixdown_with_progress(
             &dir,
             &project,
             &PathBuf::from(output_path),
             normalize,
+            &ready,
             |progress, stage| {
                 let _ = app.emit(
                     "arco:export-progress",
