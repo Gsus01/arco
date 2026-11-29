@@ -81,11 +81,13 @@ pub struct VideoAlignment {
 
 /// Computes exact start trim / leading pad in milliseconds so the video aligns with `t = 0`
 /// of the project timeline, combining recorded video lead-in, audio latency compensation,
-/// and the track's fine `offset_ms` (`+` delays track on timeline, `-` advances it).
+/// track `offset_ms` (`+` delays track on timeline, `-` advances it), and per-take
+/// `video_sync_offset_ms` (`+` delays video relative to audio, `-` advances it).
 pub fn compute_video_alignment(
     video_start_offset_ms: f64,
     latency_compensation_ms: f32,
     track_offset_ms: f32,
+    video_sync_offset_ms: f64,
 ) -> VideoAlignment {
     let base = if video_start_offset_ms.is_finite() {
         video_start_offset_ms
@@ -102,7 +104,12 @@ pub fn compute_video_alignment(
     } else {
         0.0
     };
-    let net_ms = base + latency - offset;
+    let video_sync = if video_sync_offset_ms.is_finite() {
+        video_sync_offset_ms
+    } else {
+        0.0
+    };
+    let net_ms = base + latency - offset - video_sync;
     if net_ms >= 0.0 {
         VideoAlignment {
             trim_start_ms: net_ms,
@@ -400,24 +407,30 @@ mod tests {
     #[test]
     fn alignment_combines_video_lead_latency_and_track_offset_accurately() {
         // Pre-delay + count-in = 3200 ms, latency = 24 ms, track offset = 0 ms -> trim 3224 ms
-        let a = compute_video_alignment(3200.0, 24.0, 0.0);
+        let a = compute_video_alignment(3200.0, 24.0, 0.0, 0.0);
         assert!((a.trim_start_ms - 3224.0).abs() < 1e-6);
         assert_eq!(a.pad_start_ms, 0.0);
 
         // Positive track offset (+50 ms delays track) reduces trim by 50 ms
-        let b = compute_video_alignment(3200.0, 24.0, 50.0);
+        let b = compute_video_alignment(3200.0, 24.0, 50.0, 0.0);
         assert!((b.trim_start_ms - 3174.0).abs() < 1e-6);
         assert_eq!(b.pad_start_ms, 0.0);
 
         // Negative track offset (-30 ms advances track) increases trim by 30 ms
-        let c = compute_video_alignment(3200.0, 24.0, -30.0);
+        let c = compute_video_alignment(3200.0, 24.0, -30.0, 0.0);
         assert!((c.trim_start_ms - 3254.0).abs() < 1e-6);
         assert_eq!(c.pad_start_ms, 0.0);
 
         // If video started late or offset delays past clip start -> leading pad instead of negative trim
-        let d = compute_video_alignment(10.0, 5.0, 120.0);
+        let d = compute_video_alignment(10.0, 5.0, 120.0, 0.0);
         assert_eq!(d.trim_start_ms, 0.0);
         assert!((d.pad_start_ms - 105.0).abs() < 1e-6);
+
+        // Video sync offset: + delays video (reduces trim), - advances video (increases trim)
+        let e = compute_video_alignment(3200.0, 24.0, 0.0, 120.0);
+        assert!((e.trim_start_ms - 3104.0).abs() < 1e-6);
+        let f = compute_video_alignment(3200.0, 24.0, 0.0, -80.0);
+        assert!((f.trim_start_ms - 3304.0).abs() < 1e-6);
     }
 
     #[test]

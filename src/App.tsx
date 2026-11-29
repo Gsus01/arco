@@ -197,6 +197,15 @@ export default function App() {
   const previewVideoUrl = previewTake?.videoFileName
     ? api.getTakeVideoUrl(previewTake.videoFileName)
     : null;
+  const previewAudioUrl = previewTake?.fileName
+    ? api.getTakeAudioUrl(previewTake.fileName)
+    : null;
+  const totalVideoTakes = ws.project
+    ? ws.project.tracks.reduce(
+        (sum, tr) => sum + tr.takes.filter((tk) => Boolean(tk.videoFileName)).length,
+        0
+      )
+    : 0;
 
   useKeyboardShortcuts({
     showCalibration,
@@ -398,7 +407,13 @@ export default function App() {
           key={previewTake.id}
           trackName={previewTrack.name}
           take={previewTake}
+          latencyCompensationMs={project.latencyCompensationMs}
           videoUrl={previewVideoUrl}
+          audioUrl={previewAudioUrl}
+          hasMultipleVideoTakes={totalVideoTakes > 1}
+          onChangeSyncOffset={(offsetMs, applyToAll) =>
+            void ws.setTakeVideoSyncOffset(previewTrack.id, previewTake.id, offsetMs, applyToAll)
+          }
           onClose={handleCloseTakeVideo}
         />
       )}

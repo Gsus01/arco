@@ -118,6 +118,7 @@ pub fn run() {
             commands::video::append_video_chunk,
             commands::video::finish_video_capture,
             commands::video::discard_video_capture,
+            commands::video::set_take_video_sync_offset,
             commands::project::reveal_in_explorer,
             commands::project::list_library_projects,
             commands::project::create_library_project,

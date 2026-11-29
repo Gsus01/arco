@@ -69,6 +69,7 @@ export const tauriBackend: ArcoApi = {
     invoke<VideoExportSummary>("export_video_individual", { outputDir, settings }),
   revealInExplorer: (path) => invoke<void>("reveal_in_explorer", { path }),
   getTakeVideoUrl: (fileName) => convertFileSrc(fileName, "arco-media"),
+  getTakeAudioUrl: (fileName) => convertFileSrc(fileName, "arco-media"),
 
   beginVideoCapture: (extension) =>
     invoke<string>("begin_video_capture", { extension }),
@@ -88,6 +89,13 @@ export const tauriBackend: ArcoApi = {
     }),
   discardVideoCapture: (captureId) =>
     invoke<void>("discard_video_capture", { captureId }),
+  setTakeVideoSyncOffset: (trackId, takeId, offsetMs, applyToAll = false) =>
+    invoke<Project>("set_take_video_sync_offset", {
+      trackId,
+      takeId,
+      offsetMs,
+      applyToAll,
+    }),
 
   requestMicrophonePermission: () => invoke<boolean>("request_microphone_permission"),
   requestCameraPermission: () => invoke<boolean>("request_camera_permission"),

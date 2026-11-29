@@ -543,6 +543,47 @@ export function useWorkspace({
     [flashStatus]
   );
 
+  const setTakeVideoSyncOffset = useCallback(
+    async (trackId: string, takeId: string, offsetMs: number, applyToAll = false) => {
+      const channel = applyToAll ? "videoSync:all" : `videoSync:${takeId}`;
+      const seq = beginRequest(channel);
+      setProject((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) => ({
+            ...tr,
+            takes: tr.takes.map((tk) =>
+              applyToAll
+                ? tk.videoFileName
+                  ? { ...tk, videoSyncOffsetMs: offsetMs }
+                  : tk
+                : tr.id === trackId && tk.id === takeId
+                ? { ...tk, videoSyncOffsetMs: offsetMs }
+                : tk
+            ),
+          })),
+        };
+      });
+      try {
+        const updated = await api.setTakeVideoSyncOffset(
+          trackId,
+          takeId,
+          offsetMs,
+          applyToAll
+        );
+        if (isLatestRequest(channel, seq)) setProject(updated);
+        if (applyToAll) {
+          flashStatus(`Sincronía de vídeo (${offsetMs > 0 ? "+" : ""}${Math.round(offsetMs)} ms) aplicada a todas las tomas.`);
+        }
+      } catch (e) {
+        flashStatus(`Error guardando sincronía de vídeo: ${e}`);
+        if (isLatestRequest(channel, seq)) resyncProject();
+      }
+    },
+    [beginRequest, isLatestRequest, flashStatus, resyncProject]
+  );
+
   const seek = useCallback((secs: number) => {
     void api.seek(secs);
   }, []);
@@ -685,6 +726,7 @@ export function useWorkspace({
     toggleTrackFxBypass,
     deleteTrack,
     deleteTake,
+    setTakeVideoSyncOffset,
     seek,
     togglePlay,
     stopTransport,

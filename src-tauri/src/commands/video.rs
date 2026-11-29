@@ -226,3 +226,53 @@ pub async fn discard_video_capture(
     .await
     .map_err(|e| AppError::BackgroundTask(e.to_string()))?
 }
+
+/// Adjusts the manual video-vs-audio sync offset (`+` delays video, `-` advances) on one take
+/// or across every video take in the project, persisting `project.json`.
+#[tauri::command]
+pub async fn set_take_video_sync_offset(
+    track_id: String,
+    take_id: String,
+    offset_ms: f64,
+    apply_to_all: bool,
+    state: State<'_, AppState>,
+) -> AppResult<Project> {
+    let safe_offset = if offset_ms.is_finite() {
+        offset_ms.clamp(-2000.0, 2000.0)
+    } else {
+        0.0
+    };
+    let inner = Arc::clone(&state.0);
+    let updated = {
+        let mut p = lock_mutex(&inner.project, "project")?;
+        if apply_to_all {
+            for tr in &mut p.tracks {
+                for tk in &mut tr.takes {
+                    if tk.video_file_name.is_some() {
+                        tk.video_sync_offset_ms = safe_offset;
+                    }
+                }
+            }
+        } else {
+            let track = p
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or_else(|| AppError::TrackNotFound(track_id.clone()))?;
+            let take = track
+                .takes
+                .iter_mut()
+                .find(|t| t.id == take_id)
+                .ok_or_else(|| AppError::Project(format!("Toma no encontrada: {take_id}")))?;
+            take.video_sync_offset_ms = safe_offset;
+        }
+        p.clone()
+    };
+
+    let inner_bg = Arc::clone(&inner);
+    tauri::async_runtime::spawn_blocking(move || {
+        inner_bg.save_current_project();
+    });
+
+    Ok(project_for_ui(&updated))
+}

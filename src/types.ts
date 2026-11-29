@@ -29,6 +29,7 @@ export interface Take {
   createdAt: number;
   videoFileName?: string | null;
   videoStartOffsetMs?: number;
+  videoSyncOffsetMs?: number;
   videoWidth?: number | null;
   videoHeight?: number | null;
   videoMirrored?: boolean;

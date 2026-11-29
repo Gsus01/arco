@@ -199,6 +199,7 @@ pub async fn export_video_collage(
                         item.take.video_start_offset_ms,
                         project.latency_compensation_ms,
                         item.track.offset_ms,
+                        item.take.video_sync_offset_ms,
                     ),
                     mirrored: item.take.video_mirrored,
                     rect,
@@ -235,6 +236,7 @@ pub async fn export_video_collage(
                         item.take.video_start_offset_ms,
                         project.latency_compensation_ms,
                         item.track.offset_ms,
+                        item.take.video_sync_offset_ms,
                     );
                     AndroidRenderCellSpec {
                         video_path: item.video_path.to_string_lossy().to_string(),
@@ -351,6 +353,7 @@ pub async fn export_video_individual(
                 item.take.video_start_offset_ms,
                 project.latency_compensation_ms,
                 item.track.offset_ms,
+                item.take.video_sync_offset_ms,
             );
 
             let (temp_stem, track_duration) = match settings.audio_mode {

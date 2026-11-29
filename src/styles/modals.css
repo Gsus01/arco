@@ -130,6 +130,39 @@
   color: var(--text-secondary);
 }
 
+.take-video-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+}
+
+.take-video-sync-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.take-video-sync-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.take-video-apply-all {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
 /* Calibration modal */
 .cal-steps {
   margin: 0;

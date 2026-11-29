@@ -29,6 +29,9 @@ pub struct Take {
     /// (before latency compensation and per-track offset).
     #[serde(default)]
     pub video_start_offset_ms: f64,
+    /// User fine-tuning offset in ms for video relative to audio (`+` delays video, `-` advances).
+    #[serde(default)]
+    pub video_sync_offset_ms: f64,
     #[serde(default)]
     pub video_width: Option<u32>,
     #[serde(default)]
@@ -269,6 +272,7 @@ mod tests {
         assert_eq!(take.id, "take-legacy");
         assert_eq!(take.video_file_name, None);
         assert_eq!(take.video_start_offset_ms, 0.0);
+        assert_eq!(take.video_sync_offset_ms, 0.0);
         assert_eq!(take.video_width, None);
         assert_eq!(take.video_height, None);
         assert!(!take.video_mirrored);
@@ -285,6 +289,7 @@ mod tests {
             created_at: 1700000123,
             video_file_name: Some("take_video_1234.mp4".to_string()),
             video_start_offset_ms: 1450.5,
+            video_sync_offset_ms: -85.0,
             video_width: Some(1280),
             video_height: Some(720),
             video_mirrored: true,
@@ -292,6 +297,7 @@ mod tests {
         let value = serde_json::to_value(&take).expect("serialize Take");
         assert_eq!(value["videoFileName"], "take_video_1234.mp4");
         assert_eq!(value["videoStartOffsetMs"], 1450.5);
+        assert_eq!(value["videoSyncOffsetMs"], -85.0);
         assert_eq!(value["videoWidth"], 1280);
         assert_eq!(value["videoHeight"], 720);
         assert_eq!(value["videoMirrored"], true);
@@ -302,6 +308,7 @@ mod tests {
             Some("take_video_1234.mp4")
         );
         assert!((decoded.video_start_offset_ms - 1450.5).abs() < 1e-6);
+        assert!((decoded.video_sync_offset_ms + 85.0).abs() < 1e-6);
         assert_eq!(decoded.video_width, Some(1280));
         assert_eq!(decoded.video_height, Some(720));
         assert!(decoded.video_mirrored);

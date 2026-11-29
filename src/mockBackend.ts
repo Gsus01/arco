@@ -1212,6 +1212,7 @@ export function createMockBackend(
     },
 
     getTakeVideoUrl: () => null,
+    getTakeAudioUrl: () => null,
 
     beginVideoCapture: async (extension: "mp4" | "webm") =>
       `mock-vid-${++idCounter}.${extension}`,
@@ -1236,6 +1237,25 @@ export function createMockBackend(
 
     discardVideoCapture: async () => {
       // No-op in memory mock backend
+    },
+
+    setTakeVideoSyncOffset: async (trackId, takeId, offsetMs, applyToAll = false) => {
+      const safe = Number.isFinite(offsetMs)
+        ? Math.max(-2000, Math.min(2000, offsetMs))
+        : 0;
+      if (applyToAll) {
+        for (const tr of project.tracks) {
+          for (const tk of tr.takes) {
+            if (tk.videoFileName) tk.videoSyncOffsetMs = safe;
+          }
+        }
+      } else {
+        const take = project.tracks
+          .find((t) => t.id === trackId)
+          ?.takes.find((tk) => tk.id === takeId);
+        if (take) take.videoSyncOffsetMs = safe;
+      }
+      return clone(project);
     },
 
     revealInExplorer: async () => {

@@ -316,6 +316,7 @@ pub(crate) fn stop_recording(
         created_at: now_unix_secs(),
         video_file_name: None,
         video_start_offset_ms: 0.0,
+        video_sync_offset_ms: 0.0,
         video_width: None,
         video_height: None,
         video_mirrored: false,

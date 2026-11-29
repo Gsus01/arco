@@ -53,6 +53,7 @@ fn resolve_video(
     let mime = match name.rsplit_once('.') {
         Some((_, ext)) if ext.eq_ignore_ascii_case("mp4") => "video/mp4",
         Some((_, ext)) if ext.eq_ignore_ascii_case("webm") => "video/webm",
+        Some((_, ext)) if ext.eq_ignore_ascii_case("wav") => "audio/wav",
         _ => return Err(StatusCode::FORBIDDEN),
     };
 
@@ -172,6 +173,7 @@ mod tests {
         with_takes(|project| {
             fs::write(takes_dir(project).join("take 1.webm"), b"clip").unwrap();
             fs::write(takes_dir(project).join("take.wav"), b"audio").unwrap();
+            fs::write(takes_dir(project).join("notes.txt"), b"secret").unwrap();
             fs::write(project.join("other.mp4"), b"outside").unwrap();
             fs::create_dir(takes_dir(project).join("folder.mp4")).unwrap();
             let (path, mime) = resolve_video(project, "/take%201.webm").unwrap();
@@ -180,13 +182,15 @@ mod tests {
                 path,
                 project.canonicalize().unwrap().join("takes/take 1.webm")
             );
+            let (_, wav_mime) = resolve_video(project, "/take.wav").unwrap();
+            assert_eq!(wav_mime, "audio/wav");
             for path in [
                 "/../other.mp4",
                 "/%2e%2e%2fother.mp4",
                 "/%2e%2e%5cother.mp4",
                 "/nested/clip.mp4",
                 "/C%3aoutside.mp4",
-                "/take.wav",
+                "/notes.txt",
                 "/folder.mp4",
             ] {
                 assert_eq!(

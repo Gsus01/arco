@@ -120,12 +120,19 @@ export interface ArcoApi {
   ) => Promise<VideoExportSummary>;
   revealInExplorer: (path: string) => Promise<void>;
   getTakeVideoUrl: (fileName: string) => string | null;
+  getTakeAudioUrl: (fileName: string) => string | null;
 
   // Streaming video capture storage (linked 1:1 to takes in `takes/`).
   beginVideoCapture: (extension: "mp4" | "webm") => Promise<string>;
   appendVideoChunk: (captureId: string, chunk: Uint8Array) => Promise<void>;
   finishVideoCapture: (params: FinishVideoCaptureParams) => Promise<Project>;
   discardVideoCapture: (captureId: string) => Promise<void>;
+  setTakeVideoSyncOffset: (
+    trackId: string,
+    takeId: string,
+    offsetMs: number,
+    applyToAll?: boolean
+  ) => Promise<Project>;
 
   // Mobile platform services (Android); resolve trivially elsewhere.
   requestMicrophonePermission: () => Promise<boolean>;
