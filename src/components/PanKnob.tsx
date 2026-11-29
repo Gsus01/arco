@@ -27,10 +27,16 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
     dragRef.current = { startY: e.clientY, startVal: value };
   };
 
+  // Values snap to 5% steps: most pointer/wheel events map to the current value, and
+  // re-sending it would cost a backend update + disk save each time.
+  const emit = (next: number) => {
+    if (next !== value) onChange(next);
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
     const dy = dragRef.current.startY - e.clientY;
-    onChange(clampPan(dragRef.current.startVal + dy / 70));
+    emit(clampPan(dragRef.current.startVal + dy / 70));
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -43,7 +49,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.stopPropagation();
     const step = e.deltaY < 0 ? 0.05 : -0.05;
-    onChange(clampPan(value + step));
+    emit(clampPan(value + step));
   };
 
   // Sweep from -135 deg to +135 deg
@@ -78,7 +84,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
       onPointerUp={handlePointerUp}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        onChange(0);
+        emit(0);
       }}
       onWheel={handleWheel}
       onClick={(e) => e.stopPropagation()}

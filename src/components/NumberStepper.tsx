@@ -67,7 +67,8 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
       const next = clampRound(valueRef.current + dir * delta, min, max, decimals);
       editingRef.current = false;
       setDraft(formatNum(next, decimals));
-      onChangeRef.current(next);
+      // Already at min/max: don't re-send the same value
+      if (Math.abs(next - valueRef.current) > 1e-9) onChangeRef.current(next);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -94,7 +95,7 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
     const next = clampRound(value + dir * delta, min, max, decimals);
     editingRef.current = false;
     setDraft(formatNum(next, decimals));
-    onChange(next);
+    if (Math.abs(next - value) > 1e-9) onChange(next);
   };
 
   return (

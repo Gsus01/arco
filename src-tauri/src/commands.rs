@@ -838,6 +838,14 @@ pub async fn update_track(
     state: State<'_, AppState>,
 ) -> Result<Project, String> {
     let inner = Arc::clone(&state.0);
+    // Renaming a track does not change what the engine plays: skip the engine re-sync.
+    let needs_engine_sync = patch.gain.is_some()
+        || patch.pan.is_some()
+        || patch.muted.is_some()
+        || patch.solo.is_some()
+        || patch.offset_ms.is_some()
+        || patch.active_take_id.is_some()
+        || patch.fx.is_some();
     let updated = {
         let mut p = inner.project.lock().unwrap();
         let g_rev = p.reverb;
@@ -936,7 +944,9 @@ pub async fn update_track(
     let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         inner_bg.save_current_project();
-        inner_bg.sync_engine(None, Some(&app_bg));
+        if needs_engine_sync {
+            inner_bg.sync_engine(None, Some(&app_bg));
+        }
     });
 
     Ok(ui_proj)
