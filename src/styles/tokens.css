@@ -1,0 +1,29 @@
+:root {
+  color-scheme: dark;
+  /* Neutral studio graphite palette (inspired by pro desktop audio apps) */
+  --bg-canvas: #161618;
+  --bg-chrome: #252528;
+  --bg-chrome-bottom: #1e1e21;
+  --bg-header: #222225;
+  --bg-header-selected: #2c2d31;
+  --bg-control: #2f3035;
+  --bg-control-hover: #393a40;
+  --bg-recessed: #121214;
+  --border-seam: #111113;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  --text: #ececee;
+  --text-secondary: #a1a1aa;
+  --text-dim: #71717a;
+
+  /* Semantic pro-audio colors */
+  --rec: #ef4444;
+  --play: #22c55e;
+  --mute: #3b82f6;
+  --solo: #eab308;
+  --metro: #a78bfa;
+  --pan: #38bdf8;
+  --header-width: 284px;
+  --ui-scale: 1;
+}

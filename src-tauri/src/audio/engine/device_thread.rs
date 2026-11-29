@@ -1,0 +1,178 @@
+use cpal::traits::StreamTrait;
+use ringbuf::HeapRb;
+#[cfg(windows)]
+use ringbuf::traits::Producer;
+use ringbuf::traits::Split;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+
+use super::EngineShared;
+#[cfg(not(windows))]
+use super::capture::build_input_stream;
+use super::capture::spawn_capture_drain_thread;
+use super::renderer::build_output_stream;
+#[cfg(windows)]
+use crate::audio::InputChannelMode;
+#[cfg(not(windows))]
+use crate::audio::find_input_device;
+#[cfg(windows)]
+use crate::audio::win_capture::{WinCaptureStream, start_wasapi_capture};
+use crate::audio::{AudioConfig, find_output_device};
+use crate::error::AppResult;
+use crate::project::PROJECT_SAMPLE_RATE;
+
+pub(crate) enum DeviceThreadCmd {
+    Configure(AudioConfig, Sender<AppResult<()>>),
+    PauseStreams(Sender<()>),
+    ResumeStreams(AudioConfig, Sender<AppResult<()>>),
+}
+
+#[allow(dead_code)] // RAII handles kept alive while streams run
+enum InputStreamHandle {
+    #[cfg(not(windows))]
+    Cpal(cpal::Stream),
+    #[cfg(windows)]
+    WasapiRaw(WinCaptureStream),
+}
+
+fn open_streams(
+    shared: &Arc<EngineShared>,
+    cfg: &AudioConfig,
+    in_slot: &mut Option<InputStreamHandle>,
+    out_slot: &mut Option<cpal::Stream>,
+    stop_slot: &mut Option<Arc<AtomicBool>>,
+) -> AppResult<()> {
+    if let Some(flag) = stop_slot.take() {
+        flag.store(true, Ordering::Release);
+    }
+    *in_slot = None;
+    *out_slot = None;
+
+    shared
+        .input_channel_mode
+        .store(cfg.input_channel_mode.to_u8(), Ordering::Release);
+
+    let rb = HeapRb::<f32>::new(PROJECT_SAMPLE_RATE as usize * 4);
+    let (prod, cons) = rb.split();
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    spawn_capture_drain_thread(Arc::clone(shared), cons, Arc::clone(&stop_flag))?;
+    *stop_slot = Some(stop_flag);
+
+    #[cfg(windows)]
+    {
+        let mut prod = prod;
+        let shared_mode = Arc::clone(shared);
+        let shared_cb = Arc::clone(shared);
+        match start_wasapi_capture(
+            cfg.input_device_id.clone(),
+            cfg.raw_input_mode,
+            move || {
+                InputChannelMode::from_u8(shared_mode.input_channel_mode.load(Ordering::Relaxed))
+            },
+            move |peak, rms, clipped, samples_48k| {
+                shared_cb
+                    .input_peak_bits
+                    .store(peak.to_bits(), Ordering::Relaxed);
+                shared_cb
+                    .input_rms_bits
+                    .store(rms.to_bits(), Ordering::Relaxed);
+                if clipped {
+                    shared_cb.input_clip.store(true, Ordering::Relaxed);
+                }
+                if shared_cb.capture_enabled.load(Ordering::Acquire)
+                    || shared_cb.noise_capture_enabled.load(Ordering::Acquire)
+                {
+                    let _ = prod.push_slice(samples_48k);
+                }
+            },
+        ) {
+            Ok(stream) => {
+                *in_slot = Some(InputStreamHandle::WasapiRaw(stream));
+            }
+            Err(e) => {
+                eprintln!("[Arco] WASAPI RAW capture unavailable ({e}); trying fallback");
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    if let Some(in_dev) = find_input_device(cfg.input_device_id.as_deref()) {
+        match build_input_stream(&in_dev, Arc::clone(shared), prod) {
+            Ok(stream) => {
+                let _ = stream.play();
+                *in_slot = Some(InputStreamHandle::Cpal(stream));
+            }
+            Err(e) => eprintln!("[Arco] Input stream error: {e}"),
+        }
+    }
+
+    if let Some(out_dev) = find_output_device(cfg.output_device_id.as_deref()) {
+        let stream = build_output_stream(&out_dev, Arc::clone(shared))?;
+        let _ = stream.play();
+        *out_slot = Some(stream);
+    }
+
+    Ok(())
+}
+
+pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThreadCmd> {
+    let (device_tx, device_rx) = mpsc::channel::<DeviceThreadCmd>();
+
+    let spawn_result = thread::Builder::new()
+        .name("arco-audio-controller".to_string())
+        .spawn(move || {
+            let mut in_stream: Option<InputStreamHandle> = None;
+            let mut out_stream: Option<cpal::Stream> = None;
+            let mut drain_stop: Option<Arc<AtomicBool>> = None;
+
+            let _ = open_streams(
+                &shared,
+                &AudioConfig::default(),
+                &mut in_stream,
+                &mut out_stream,
+                &mut drain_stop,
+            );
+
+            while let Ok(cmd) = device_rx.recv() {
+                match cmd {
+                    DeviceThreadCmd::Configure(cfg, reply) => {
+                        let res = open_streams(
+                            &shared,
+                            &cfg,
+                            &mut in_stream,
+                            &mut out_stream,
+                            &mut drain_stop,
+                        );
+                        let _ = reply.send(res);
+                    }
+                    DeviceThreadCmd::PauseStreams(reply) => {
+                        if let Some(flag) = drain_stop.take() {
+                            flag.store(true, Ordering::Release);
+                        }
+                        in_stream = None;
+                        out_stream = None;
+                        let _ = reply.send(());
+                    }
+                    DeviceThreadCmd::ResumeStreams(cfg, reply) => {
+                        let res = open_streams(
+                            &shared,
+                            &cfg,
+                            &mut in_stream,
+                            &mut out_stream,
+                            &mut drain_stop,
+                        );
+                        let _ = reply.send(res);
+                    }
+                }
+            }
+        });
+
+    if let Err(e) = spawn_result {
+        eprintln!("[Arco] Failed to spawn audio controller thread: {e}");
+    }
+
+    device_tx
+}

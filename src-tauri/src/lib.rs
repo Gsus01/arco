@@ -1,9 +1,11 @@
 pub mod audio;
 pub mod commands;
+pub mod error;
 pub mod metronome;
 pub mod project;
+pub mod state;
 
-use commands::AppState;
+use state::AppState;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,32 +53,32 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_workspace_state,
-            commands::set_selected_track,
-            commands::list_devices,
-            commands::set_audio_config,
-            commands::create_project,
-            commands::open_project,
-            commands::update_project_settings,
-            commands::capture_noise_profile,
-            commands::cancel_noise_capture,
-            commands::clear_noise_profile,
-            commands::add_track,
-            commands::delete_track,
-            commands::update_track,
-            commands::delete_take,
-            commands::transport_play,
-            commands::transport_stop,
-            commands::transport_seek,
-            commands::transport_start_record,
-            commands::transport_stop_record,
-            commands::metronome_preview_start,
-            commands::metronome_preview_stop,
-            commands::reset_input_clip,
-            commands::get_telemetry,
-            commands::run_latency_calibration,
-            commands::export_project_wav,
-            commands::reveal_in_explorer,
+            commands::project::get_workspace_state,
+            commands::tracks::set_selected_track,
+            commands::audio::list_devices,
+            commands::audio::set_audio_config,
+            commands::project::create_project,
+            commands::project::open_project,
+            commands::project::update_project_settings,
+            commands::fx::capture_noise_profile,
+            commands::fx::cancel_noise_capture,
+            commands::fx::clear_noise_profile,
+            commands::tracks::add_track,
+            commands::tracks::delete_track,
+            commands::tracks::update_track,
+            commands::tracks::delete_take,
+            commands::transport::transport_play,
+            commands::transport::transport_stop,
+            commands::transport::transport_seek,
+            commands::transport::transport_start_record,
+            commands::transport::transport_stop_record,
+            commands::transport::metronome_preview_start,
+            commands::transport::metronome_preview_stop,
+            commands::transport::reset_input_clip,
+            commands::transport::get_telemetry,
+            commands::audio::run_latency_calibration,
+            commands::export::export_project_wav,
+            commands::project::reveal_in_explorer,
         ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando Arco");

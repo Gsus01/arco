@@ -25,6 +25,7 @@ ringbuf = "0.6"
 rustfft = "6"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
+thiserror = "2"
 dirs = "7"
 
 [target.'cfg(windows)'.dependencies]

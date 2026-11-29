@@ -1,0 +1,574 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  api,
+  type ProjectSettingsPatch,
+  type TrackFxPatch,
+  type TrackPatch,
+} from "../api";
+import type {
+  AudioConfig,
+  AudioDeviceList,
+  Project,
+  TelemetrySnapshot,
+} from "../types";
+import type { SavingTakeState } from "./useTelemetry";
+
+/** Drops keys whose value is `undefined` so a spread never erases existing fields. */
+function definedOnly<T extends object>(obj: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(obj) as (keyof T)[]) {
+    if (obj[key] !== undefined) out[key] = obj[key];
+  }
+  return out;
+}
+
+/** Optimistic local mirror of `update_project_settings` (backend reply stays authoritative). */
+export function applySettingsPatch(p: Project, patch: ProjectSettingsPatch): Project {
+  const { denoise, ...rest } = patch;
+  const next: Project = { ...p, ...definedOnly(rest) };
+  if (denoise) {
+    next.denoise = { ...p.denoise, ...definedOnly(denoise) };
+  }
+  return next;
+}
+
+/** Optimistic local mirror of the simple (non-FX) fields of `update_track`. */
+export function applyTrackPatch(p: Project, trackId: string, patch: TrackPatch): Project {
+  const { fx: _fx, ...simple } = patch;
+  const fields = definedOnly(simple);
+  if (Object.keys(fields).length === 0) return p;
+  return {
+    ...p,
+    tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, ...fields } : t)),
+  };
+}
+
+interface UseWorkspaceOptions {
+  telemetryRef: React.RefObject<TelemetrySnapshot>;
+  lastLiveRecRef: React.MutableRefObject<SavingTakeState | null>;
+  onBeforeRecordStart: () => void;
+  onProjectReset: () => void;
+  onTrackDeleted: (trackId: string) => void;
+}
+
+export function useWorkspace({
+  telemetryRef,
+  lastLiveRecRef,
+  onBeforeRecordStart,
+  onProjectReset,
+  onTrackDeleted,
+}: UseWorkspaceOptions) {
+  const [projectDir, setProjectDir] = useState<string>("");
+  const [project, setProject] = useState<Project | null>(null);
+  const [audioConfig, setAudioConfig] = useState<AudioConfig>({
+    inputDeviceId: null,
+    outputDeviceId: null,
+    inputChannelMode: "monoCh1",
+    rawInputMode: true,
+  });
+  const [devices, setDevices] = useState<AudioDeviceList>({
+    inputs: [],
+    outputs: [],
+  });
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const projectRef = useRef<Project | null>(null);
+  projectRef.current = project;
+  const selectedTrackIdRef = useRef(selectedTrackId);
+  selectedTrackIdRef.current = selectedTrackId;
+  const savingTakeRef = useRef(savingTake);
+  savingTakeRef.current = savingTake;
+
+  const denoiseTimerRef = useRef<number | null>(null);
+  const tapTimesRef = useRef<number[]>([]);
+
+  const onBeforeRecordStartRef = useRef(onBeforeRecordStart);
+  onBeforeRecordStartRef.current = onBeforeRecordStart;
+  const onProjectResetRef = useRef(onProjectReset);
+  onProjectResetRef.current = onProjectReset;
+  const onTrackDeletedRef = useRef(onTrackDeleted);
+  onTrackDeletedRef.current = onTrackDeleted;
+
+  // Per-channel request sequence guard so out-of-order replies never jump controls back.
+  const requestSeqRef = useRef<Record<string, number>>({});
+  const appliedSeqRef = useRef<Record<string, number>>({});
+
+  const beginRequest = useCallback((channel: string) => {
+    const seq = (requestSeqRef.current[channel] ?? 0) + 1;
+    requestSeqRef.current[channel] = seq;
+    return seq;
+  }, []);
+
+  const isLatestRequest = useCallback(
+    (channel: string, seq: number) => requestSeqRef.current[channel] === seq,
+    []
+  );
+
+  const claimReply = useCallback((channel: string, seq: number) => {
+    if (seq <= (appliedSeqRef.current[channel] ?? 0)) return false;
+    appliedSeqRef.current[channel] = seq;
+    return true;
+  }, []);
+
+  const flashStatus = useCallback((msg: string) => {
+    setStatusMessage(msg);
+    window.setTimeout(() => {
+      setStatusMessage((cur) => (cur === msg ? null : cur));
+    }, 3800);
+  }, []);
+
+  const resyncProject = useCallback(() => {
+    api
+      .getWorkspaceState()
+      .then((ws) => setProject(ws.project))
+      .catch(() => {
+        // keep current state
+      });
+  }, []);
+
+  useEffect(() => {
+    // Load project immediately; probe audio devices in parallel without blocking boot.
+    (async () => {
+      try {
+        const ws = await api.getWorkspaceState();
+        setProjectDir(ws.projectDir);
+        setProject(ws.project);
+        setAudioConfig(ws.audioConfig);
+        if (ws.project.tracks.length > 0) {
+          setSelectedTrackId(ws.project.tracks[0].id);
+        }
+      } catch (e) {
+        flashStatus(`Error inicializando: ${e}`);
+      }
+    })();
+
+    api
+      .listDevices()
+      .then(setDevices)
+      .catch((e) => flashStatus(`Error listando dispositivos: ${e}`));
+
+    return () => {
+      if (denoiseTimerRef.current !== null) {
+        window.clearTimeout(denoiseTimerRef.current);
+      }
+    };
+  }, [flashStatus]);
+
+  useEffect(() => {
+    void api.setSelectedTrack(selectedTrackId);
+  }, [selectedTrackId]);
+
+  const isRecordingActive = useCallback(() => {
+    const m = telemetryRef.current.mode;
+    return m === "preDelay" || m === "countingIn" || m === "recording";
+  }, [telemetryRef]);
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      const list = await api.listDevices();
+      setDevices(list);
+    } catch (e) {
+      flashStatus(`Error listando dispositivos: ${e}`);
+    }
+  }, [flashStatus]);
+
+  const updateProject = useCallback(
+    async (patch: ProjectSettingsPatch) => {
+      const seq = beginRequest("settings");
+      setProject((prev) => (prev ? applySettingsPatch(prev, patch) : prev));
+      try {
+        const updated = await api.updateProjectSettings(patch);
+        if (isLatestRequest("settings", seq)) setProject(updated);
+      } catch (e) {
+        flashStatus(`Error guardando ajustes: ${e}`);
+        if (isLatestRequest("settings", seq)) resyncProject();
+      }
+    },
+    [flashStatus, beginRequest, isLatestRequest, resyncProject]
+  );
+
+  const updateTrackFx = useCallback(
+    async (trackId: string, fx: TrackFxPatch) => {
+      const channel = `fx:${trackId}`;
+      const seq = beginRequest(channel);
+      try {
+        const updated = await api.updateTrack(trackId, { fx });
+        if (claimReply(channel, seq)) setProject(updated);
+      } catch (e) {
+        flashStatus(`Error actualizando efectos de pista: ${e}`);
+      }
+    },
+    [flashStatus, beginRequest, claimReply]
+  );
+
+  const updateTrack = useCallback(
+    async (trackId: string, patch: TrackPatch) => {
+      const channel = `track:${trackId}`;
+      const seq = beginRequest(channel);
+      setProject((prev) => (prev ? applyTrackPatch(prev, trackId, patch) : prev));
+      try {
+        const updated = await api.updateTrack(trackId, patch);
+        if (isLatestRequest(channel, seq)) setProject(updated);
+      } catch (e) {
+        flashStatus(`Error actualizando pista: ${e}`);
+        if (isLatestRequest(channel, seq)) resyncProject();
+      }
+    },
+    [flashStatus, beginRequest, isLatestRequest, resyncProject]
+  );
+
+  const changeDenoiseStrength = useCallback(
+    (strength: number, trackId?: string | null) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        if (!trackId) {
+          return {
+            ...prev,
+            denoise: { ...prev.denoise, enabled: true, strength },
+          };
+        }
+        return {
+          ...prev,
+          tracks: prev.tracks.map((t) =>
+            t.id === trackId
+              ? {
+                  ...t,
+                  fx: {
+                    ...(t.fx.useCustom
+                      ? t.fx
+                      : {
+                          bypass: false,
+                          useCustom: true,
+                          reverb: prev.reverb,
+                          eq: prev.masterEq,
+                          compressor: prev.masterCompressor,
+                          denoise: prev.denoise,
+                        }),
+                    bypass: false,
+                    useCustom: true,
+                    denoise: {
+                      ...(t.fx.useCustom ? t.fx.denoise : prev.denoise),
+                      enabled: true,
+                      strength,
+                    },
+                  },
+                }
+              : t
+          ),
+        };
+      });
+      if (denoiseTimerRef.current !== null) {
+        window.clearTimeout(denoiseTimerRef.current);
+      }
+      denoiseTimerRef.current = window.setTimeout(() => {
+        denoiseTimerRef.current = null;
+        if (trackId) {
+          void updateTrackFx(trackId, {
+            bypass: false,
+            denoise: { enabled: true, strength },
+          });
+        } else {
+          void updateProject({
+            denoise: { enabled: true, strength },
+          });
+        }
+      }, 150);
+    },
+    [updateProject, updateTrackFx]
+  );
+
+  const tapTempo = useCallback(() => {
+    const now = performance.now();
+    const taps = tapTimesRef.current;
+    if (taps.length > 0 && now - taps[taps.length - 1] > 2000) {
+      taps.length = 0;
+    }
+    taps.push(now);
+    if (taps.length > 5) taps.shift();
+    if (taps.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < taps.length; i++) {
+        sum += taps[i] - taps[i - 1];
+      }
+      const avgMs = sum / (taps.length - 1);
+      const bpm = Math.round(Math.max(30, Math.min(240, 60000 / avgMs)));
+      void updateProject({ bpm });
+    }
+  }, [updateProject]);
+
+  const captureNoiseProfile = useCallback(
+    async (trackId?: string | null) => {
+      if (isRecordingActive()) return;
+      flashStatus("Escuchando silencio (2 s)...");
+      try {
+        const updated = await api.captureNoiseProfile(trackId ?? null);
+        setProject(updated);
+        const floor = trackId
+          ? updated.tracks.find((t) => t.id === trackId)?.fx.denoise.profileMeta
+              ?.noiseFloorDb
+          : updated.denoise.profileMeta?.noiseFloorDb;
+        flashStatus(
+          floor !== undefined
+            ? `Perfil de ruido guardado (suelo ${floor.toFixed(1)} dBFS).`
+            : "Perfil de ruido guardado."
+        );
+      } catch (e) {
+        const msg = String(e);
+        if (msg.toLowerCase().includes("cancelada")) {
+          flashStatus("Captura cancelada.");
+        } else {
+          flashStatus(`Error capturando perfil: ${msg}`);
+        }
+      }
+    },
+    [isRecordingActive, flashStatus]
+  );
+
+  const cancelNoiseCapture = useCallback(() => {
+    void api.cancelNoiseCapture();
+  }, []);
+
+  const clearNoiseProfile = useCallback(
+    async (trackId?: string | null) => {
+      try {
+        const updated = await api.clearNoiseProfile(trackId ?? null);
+        setProject(updated);
+        flashStatus("Perfil restablecido a automático.");
+      } catch (e) {
+        flashStatus(`Error restableciendo perfil: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const addTrack = useCallback(async () => {
+    if (isRecordingActive()) return;
+    try {
+      const updated = await api.addTrack();
+      setProject(updated);
+      const last = updated.tracks[updated.tracks.length - 1];
+      if (last) setSelectedTrackId(last.id);
+    } catch (e) {
+      flashStatus(`Error añadiendo pista: ${e}`);
+    }
+  }, [isRecordingActive, flashStatus]);
+
+  const startOrStopRecord = useCallback(
+    async (trackId?: string) => {
+      if (savingTakeRef.current) return;
+
+      if (isRecordingActive()) {
+        const snapshot = lastLiveRecRef.current;
+        if (snapshot && telemetryRef.current.mode === "recording") {
+          setSavingTake(snapshot);
+        }
+        try {
+          const updated = await api.stopRecord(true);
+          setProject(updated);
+          if (snapshot) {
+            flashStatus("Toma guardada.");
+          }
+        } catch (e) {
+          flashStatus(`Error guardando toma: ${e}`);
+        } finally {
+          setSavingTake(null);
+          lastLiveRecRef.current = null;
+        }
+        return;
+      }
+
+      const target =
+        trackId ?? selectedTrackIdRef.current ?? projectRef.current?.tracks[0]?.id ?? null;
+      if (!target) {
+        flashStatus("Añade una pista primero para grabar.");
+        return;
+      }
+      setSelectedTrackId(target);
+      onBeforeRecordStartRef.current();
+      lastLiveRecRef.current = null;
+      try {
+        await api.startRecord(target);
+      } catch (e) {
+        flashStatus(`No se pudo iniciar la grabación: ${e}`);
+      }
+    },
+    [isRecordingActive, lastLiveRecRef, telemetryRef, flashStatus]
+  );
+
+  const discardRecord = useCallback(async () => {
+    if (!isRecordingActive()) return;
+    lastLiveRecRef.current = null;
+    try {
+      const updated = await api.stopRecord(false);
+      setProject(updated);
+      flashStatus("Toma descartada.");
+    } catch (e) {
+      flashStatus(`Error descartando toma: ${e}`);
+    }
+  }, [isRecordingActive, lastLiveRecRef, flashStatus]);
+
+  const selectTrack = useCallback((trackId: string) => {
+    setSelectedTrackId(trackId);
+  }, []);
+
+  const toggleTrackFxBypass = useCallback(
+    (trackId: string) => {
+      const tr = projectRef.current?.tracks.find((t) => t.id === trackId);
+      if (!tr) return;
+      void updateTrackFx(trackId, { bypass: !tr.fx.bypass });
+    },
+    [updateTrackFx]
+  );
+
+  const deleteTrack = useCallback(
+    async (trackId: string) => {
+      try {
+        const updated = await api.deleteTrack(trackId);
+        setProject(updated);
+        if (selectedTrackIdRef.current === trackId) {
+          setSelectedTrackId(updated.tracks[0]?.id ?? null);
+        }
+        onTrackDeletedRef.current(trackId);
+      } catch (e) {
+        flashStatus(`Error eliminando pista: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const deleteTake = useCallback(
+    async (trackId: string, takeId: string) => {
+      try {
+        const updated = await api.deleteTake(trackId, takeId);
+        setProject(updated);
+      } catch (e) {
+        flashStatus(`Error borrando toma: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const seek = useCallback((secs: number) => {
+    void api.seek(secs);
+  }, []);
+
+  const togglePlay = useCallback(async () => {
+    if (isRecordingActive()) {
+      await startOrStopRecord();
+      return;
+    }
+    const mode = telemetryRef.current.mode;
+    if (mode === "playing" || mode === "metronomePreview") {
+      await api.stop();
+    } else {
+      await api.play();
+    }
+  }, [isRecordingActive, startOrStopRecord, telemetryRef]);
+
+  const stopTransport = useCallback(() => {
+    if (isRecordingActive()) {
+      void startOrStopRecord();
+    } else {
+      void api.stop();
+    }
+  }, [isRecordingActive, startOrStopRecord]);
+
+  const stepBars = useCallback(
+    async (deltaBars: number) => {
+      const cur = projectRef.current;
+      if (!cur || isRecordingActive()) return;
+      const secPerBar =
+        (60 / Math.max(20, cur.bpm)) * Math.max(1, cur.beatsPerBar);
+      const next = Math.max(
+        0,
+        telemetryRef.current.playheadSecs + deltaBars * secPerBar
+      );
+      await api.seek(next);
+    },
+    [isRecordingActive, telemetryRef]
+  );
+
+  const changeAudioConfig = useCallback(
+    async (next: AudioConfig) => {
+      setAudioConfig(next);
+      try {
+        const confirmed = await api.setAudioConfig(next);
+        setAudioConfig(confirmed);
+      } catch (e) {
+        flashStatus(`Error aplicando dispositivo de audio: ${e}`);
+      }
+    },
+    [flashStatus]
+  );
+
+  const openProject = useCallback(async () => {
+    const chosen = await api.pickProjectDirectory("Abrir proyecto");
+    if (typeof chosen === "string") {
+      try {
+        const ws = await api.openProject(chosen);
+        setProjectDir(ws.projectDir);
+        setProject(ws.project);
+        setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
+        onProjectResetRef.current();
+        flashStatus(`Proyecto abierto: ${ws.project.name}`);
+      } catch (e) {
+        flashStatus(`Error abriendo proyecto: ${e}`);
+      }
+    }
+  }, [flashStatus]);
+
+  const newProject = useCallback(async () => {
+    const chosen = await api.pickProjectDirectory("Carpeta del nuevo proyecto");
+    if (typeof chosen === "string") {
+      const folderName =
+        chosen.split(/[\\/]/).filter(Boolean).pop() ?? "Nuevo proyecto";
+      try {
+        const ws = await api.createProject(chosen, folderName);
+        setProjectDir(ws.projectDir);
+        setProject(ws.project);
+        setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
+        onProjectResetRef.current();
+        flashStatus(`Proyecto creado: ${ws.project.name}`);
+      } catch (e) {
+        flashStatus(`Error creando proyecto: ${e}`);
+      }
+    }
+  }, [flashStatus]);
+
+  return {
+    projectDir,
+    project,
+    projectRef,
+    audioConfig,
+    devices,
+    selectedTrackId,
+    setSelectedTrackId,
+    savingTake,
+    statusMessage,
+    refreshDevices,
+    updateProject,
+    updateTrack,
+    updateTrackFx,
+    changeDenoiseStrength,
+    tapTempo,
+    captureNoiseProfile,
+    cancelNoiseCapture,
+    clearNoiseProfile,
+    addTrack,
+    startOrStopRecord,
+    discardRecord,
+    selectTrack,
+    toggleTrackFxBypass,
+    deleteTrack,
+    deleteTake,
+    seek,
+    togglePlay,
+    stopTransport,
+    stepBars,
+    changeAudioConfig,
+    openProject,
+    newProject,
+  };
+}

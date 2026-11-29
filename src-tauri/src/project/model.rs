@@ -1,0 +1,212 @@
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+use crate::audio::denoise::DenoiseSettings;
+use crate::audio::fx::TrackFxConfig;
+use crate::audio::fx::chain::{MasterFxParams, MixTrack};
+use crate::audio::fx::compressor::CompressorSettings;
+use crate::audio::fx::eq::EqSettings;
+use crate::audio::reverb::ReverbSettings;
+
+pub const PROJECT_SAMPLE_RATE: u32 = 48_000;
+pub const WAVEFORM_BUCKETS: usize = 600;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Take {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub duration_secs: f64,
+    pub peaks: Vec<f32>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub name: String,
+    pub gain: f32,
+    /// Stereo pan from -1.0 (left) to +1.0 (right).
+    pub pan: f32,
+    pub muted: bool,
+    pub solo: bool,
+    /// Non-destructive per-track fine timing nudge in milliseconds.
+    pub offset_ms: f32,
+    #[serde(default)]
+    pub fx: TrackFxConfig,
+    pub takes: Vec<Take>,
+    pub active_take_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub bpm: f32,
+    pub beats_per_bar: u8,
+    pub beat_unit: u8,
+    pub sample_rate: u32,
+    pub latency_compensation_ms: f32,
+    pub count_in_bars: u8,
+    pub pre_delay_secs: u8,
+    pub metronome_enabled: bool,
+    pub metronome_volume: f32,
+    #[serde(default)]
+    pub fx_bypass: bool,
+    #[serde(default)]
+    pub reverb: ReverbSettings,
+    #[serde(default)]
+    pub denoise: DenoiseSettings,
+    #[serde(default)]
+    pub master_eq: EqSettings,
+    #[serde(default)]
+    pub master_compressor: CompressorSettings,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummary {
+    pub output_path: String,
+    pub duration_secs: f64,
+    pub peak_db: f32,
+    pub tracks_included: usize,
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn default_project(name: &str) -> Project {
+    let default_pans = [-0.25_f32, 0.25, -0.45, 0.45];
+    let tracks = (1..=4)
+        .map(|i| Track {
+            id: Uuid::new_v4().to_string(),
+            name: format!("Violín {i}"),
+            gain: 0.85,
+            pan: default_pans[i - 1],
+            muted: false,
+            solo: false,
+            offset_ms: 0.0,
+            fx: TrackFxConfig::default(),
+            takes: Vec::new(),
+            active_take_id: None,
+        })
+        .collect();
+
+    Project {
+        version: 1,
+        name: name.to_string(),
+        bpm: 100.0,
+        beats_per_bar: 4,
+        beat_unit: 4,
+        sample_rate: PROJECT_SAMPLE_RATE,
+        latency_compensation_ms: 25.0,
+        count_in_bars: 1,
+        pre_delay_secs: 2,
+        metronome_enabled: true,
+        metronome_volume: 0.7,
+        fx_bypass: false,
+        reverb: ReverbSettings::default(),
+        denoise: DenoiseSettings::default(),
+        master_eq: EqSettings::default(),
+        master_compressor: CompressorSettings::default(),
+        tracks,
+    }
+}
+
+/// Constant-power stereo pan law: pan in [-1.0, 1.0].
+#[inline]
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let clamped = pan.clamp(-1.0, 1.0);
+    let angle = (clamped + 1.0) * 0.25 * std::f32::consts::PI;
+    (angle.cos(), angle.sin())
+}
+
+/// Resolves the effective denoise settings for `track` (returns `None` when bypassed or disabled).
+pub fn effective_denoise<'a>(
+    track: &'a Track,
+    project: &'a Project,
+) -> Option<&'a DenoiseSettings> {
+    if track.fx.bypass {
+        return None;
+    }
+    if track.fx.use_custom {
+        track.fx.denoise.enabled.then_some(&track.fx.denoise)
+    } else if !project.fx_bypass && project.denoise.enabled {
+        Some(&project.denoise)
+    } else {
+        None
+    }
+}
+
+/// Maps a domain `Track` + audio buffer into the unified `MixTrack` used by RT and export.
+pub fn track_to_mix_track(
+    track: &Track,
+    sample_rate: u32,
+    samples: Arc<Vec<f32>>,
+    force_mute: bool,
+) -> MixTrack {
+    let offset_samples = ((track.offset_ms as f64 / 1000.0) * sample_rate as f64).round() as i64;
+    let (pan_l, pan_r) = pan_gains(track.pan);
+    MixTrack {
+        id: track.id.clone(),
+        gain: track.gain,
+        pan: track.pan,
+        pan_l,
+        pan_r,
+        muted: track.muted || force_mute,
+        solo: if force_mute { false } else { track.solo },
+        offset_samples,
+        fx_bypass: track.fx.bypass,
+        use_custom: track.fx.use_custom,
+        reverb: track.fx.reverb,
+        eq: track.fx.eq,
+        compressor: track.fx.compressor,
+        samples,
+    }
+}
+
+/// Maps project-level Global FX settings into `MasterFxParams` for the unified DSP chain.
+pub fn project_master_fx(project: &Project) -> MasterFxParams {
+    MasterFxParams {
+        bypass: project.fx_bypass,
+        reverb: project.reverb,
+        eq: project.master_eq,
+        compressor: project.master_compressor,
+    }
+}
+
+pub fn clamp_reverb(rev: ReverbSettings) -> ReverbSettings {
+    ReverbSettings {
+        enabled: rev.enabled,
+        mix: rev.mix.clamp(0.0, 0.70),
+        room_size: rev.room_size.clamp(0.15, 0.92),
+        damping: rev.damping.clamp(0.0, 0.90),
+    }
+}
+
+pub fn clamp_eq(eq: EqSettings) -> EqSettings {
+    EqSettings {
+        enabled: eq.enabled,
+        low_db: eq.low_db.clamp(-6.0, 6.0),
+        mid_db: eq.mid_db.clamp(-6.0, 6.0),
+        high_db: eq.high_db.clamp(-6.0, 6.0),
+    }
+}
+
+pub fn clamp_compressor(comp: CompressorSettings) -> CompressorSettings {
+    CompressorSettings {
+        enabled: comp.enabled,
+        amount: comp.amount.clamp(0.0, 1.0),
+        makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
+    }
+}
