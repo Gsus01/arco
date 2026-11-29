@@ -1211,6 +1211,8 @@ export function createMockBackend(
       };
     },
 
+    getTakeVideoUrl: () => null,
+
     beginVideoCapture: async (extension: "mp4" | "webm") =>
       `mock-vid-${++idCounter}.${extension}`,
 

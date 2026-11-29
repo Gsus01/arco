@@ -50,6 +50,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(commands::mobile::init())
+        .register_asynchronous_uri_scheme_protocol("arco-media", video::preview::serve)
         .on_window_event(handle_window_event)
         .setup(|app| {
             app.manage(AppState::with_projects_root(projects_root(app.handle())));

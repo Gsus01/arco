@@ -224,6 +224,11 @@ input {
     height: 44px;
   }
 
+  .track-video-badge {
+    width: 44px;
+    height: 44px;
+  }
+
   .take-pill-select,
   .popover-select,
   .popover-action-btn,

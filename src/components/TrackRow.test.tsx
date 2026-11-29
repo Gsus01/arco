@@ -31,6 +31,7 @@ it("keeps the desktop options in a body portal and dismisses them from outside",
         beatsPerBar={project.beatsPerBar}
         onSelect={vi.fn()}
         onOpenTrackFx={vi.fn()}
+        onOpenTakeVideo={vi.fn()}
         onToggleTrackFxBypass={vi.fn()}
         onRecordToggle={vi.fn()}
         onUpdate={onUpdate}

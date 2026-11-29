@@ -216,6 +216,32 @@ test.describe("Core DAW interactions", () => {
     await expect(page.getByTestId("fx-reset-track-btn")).toBeHidden();
   });
 
+  test("previews only the active take's video and restores focus when closed", async ({ page }) => {
+    await page.goto("/?scenario=multitrack");
+    const track = page.getByTestId("track-row").first();
+    const badge = track.getByTestId("track-video-badge");
+    const modal = page.getByTestId("take-video-preview-modal");
+
+    await badge.click();
+    await expect(modal.getByRole("heading")).toHaveText("Violín I · Toma 2");
+    await expect(modal.getByText("Vista previa simulada")).toBeVisible();
+    await expect(modal).toContainText("1280×720");
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await expect(badge).toBeFocused();
+
+    await badge.click();
+    await modal.click({ position: { x: 8, y: 8 } });
+    await expect(modal).toHaveCount(0);
+
+    await badge.click();
+    await modal.getByRole("button", { name: "Cerrar" }).click();
+    await expect(modal).toHaveCount(0);
+
+    await track.getByRole("combobox", { name: "Toma activa de Violín I" }).selectOption("take-1-1");
+    await expect(badge).toHaveCount(0);
+  });
+
   test("export modal runs mock WAV mixdown and calibration applies latency", async ({
     page,
   }) => {

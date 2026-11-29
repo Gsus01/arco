@@ -7,6 +7,7 @@ import type { Project } from "../types";
 export interface KeyboardShortcutsConfig {
   showCalibration: boolean;
   showExport: boolean;
+  showTakeVideoPreview: boolean;
   showShortcuts: boolean;
   setShowShortcuts: React.Dispatch<React.SetStateAction<boolean>>;
   fxTarget: "global" | string | null;
@@ -42,6 +43,7 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const c = configRef.current;
+      if (c.showTakeVideoPreview) return;
 
       // Global UI scale shortcuts (Ctrl + +, Ctrl + -, Ctrl + 0)
       if (e.ctrlKey && !e.altKey) {

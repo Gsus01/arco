@@ -1,5 +1,6 @@
 pub mod ffmpeg;
 pub mod layout;
+pub(crate) mod preview;
 
 use serde::{Deserialize, Serialize};
 

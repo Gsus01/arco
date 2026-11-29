@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ArcoApi } from "../api";
 import type {
@@ -68,6 +68,7 @@ export const tauriBackend: ArcoApi = {
   exportVideoIndividual: (outputDir, settings) =>
     invoke<VideoExportSummary>("export_video_individual", { outputDir, settings }),
   revealInExplorer: (path) => invoke<void>("reveal_in_explorer", { path }),
+  getTakeVideoUrl: (fileName) => convertFileSrc(fileName, "arco-media"),
 
   beginVideoCapture: (extension) =>
     invoke<string>("begin_video_capture", { extension }),
