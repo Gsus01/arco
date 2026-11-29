@@ -1,8 +1,10 @@
 pub mod export;
+pub mod library;
 pub mod model;
 pub mod storage;
 
 pub use export::{export_mixdown, export_mixdown_with_progress, render_mixdown_buffers};
+pub use library::{ProjectEntry, file_slug, library_project_dir, list_projects, new_project_dir};
 pub use model::{
     ExportSummary, PROJECT_SAMPLE_RATE, Project, Take, Track, WAVEFORM_BUCKETS, clamp_compressor,
     clamp_eq, clamp_reverb, default_project, effective_denoise, now_unix_secs, pan_gains,

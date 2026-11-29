@@ -12,9 +12,12 @@ export function formatPan(pan: number): string {
 }
 
 export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
-  const dragRef = useRef<{ startY: number; startVal: number; lastSent: number } | null>(
-    null
-  );
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    startVal: number;
+    lastSent: number;
+  } | null>(null);
 
   const clampPan = (v: number) => {
     const clamped = Math.max(-1, Math.min(1, v));
@@ -26,7 +29,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { startY: e.clientY, startVal: value, lastSent: value };
+    dragRef.current = { startX: e.clientX, startY: e.clientY, startVal: value, lastSent: value };
   };
 
   // Values snap to 5% steps: most pointer/wheel events map to the current value, and
@@ -37,10 +40,12 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
-    const dy = dragRef.current.startY - e.clientY;
+    // Up or right turns clockwise, so a thumb can drag along either axis.
+    const { startX, startY } = dragRef.current;
+    const travel = startY - e.clientY + (e.clientX - startX);
     // Compare against the last value sent during this drag (the prop may not have
     // re-rendered yet between two quick pointer moves).
-    const next = clampPan(dragRef.current.startVal + dy / 70);
+    const next = clampPan(dragRef.current.startVal + travel / 70);
     if (next !== dragRef.current.lastSent) {
       dragRef.current.lastSent = next;
       onChange(next);
@@ -90,13 +95,16 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        dragRef.current = null;
+      }}
       onDoubleClick={(e) => {
         e.stopPropagation();
         emit(0);
       }}
       onWheel={handleWheel}
       onClick={(e) => e.stopPropagation()}
-      title={`Paneo: ${formatPan(value)} (arrastra arriba/abajo, rueda o doble clic para centrar)`}
+      title={`Paneo: ${formatPan(value)} (arrastra, rueda o doble toque para centrar)`}
       role="slider"
       aria-label="Paneo estéreo"
       aria-valuemin={-100}

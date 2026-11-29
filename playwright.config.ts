@@ -39,6 +39,16 @@ export default defineConfig({
       testMatch: /mobile\.spec\.ts/,
       use: { ...devices["Pixel 7"] },
     },
+    {
+      name: "mobile-landscape-chromium",
+      testMatch: /mobile\.spec\.ts/,
+      use: { ...devices["Pixel 7 landscape"] },
+    },
+    {
+      name: "tablet-chromium",
+      testMatch: /mobile\.spec\.ts/,
+      use: { ...devices["Galaxy Tab S4"] },
+    },
   ],
 
   webServer: {

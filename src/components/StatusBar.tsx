@@ -1,5 +1,6 @@
 import React from "react";
 import { Minus, MoveVertical, Plus, ZoomIn, ZoomOut } from "lucide-react";
+import { platformCapabilities } from "../platform/capabilities";
 
 interface StatusBarProps {
   projectDir: string;
@@ -99,44 +100,51 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
             </button>
           </div>
 
-          <span className="view-sep" />
+          {platformCapabilities.canScaleUi && (
+            <>
+              <span className="view-sep" />
 
-          {/* Global UI Scale */}
-          <div
-            className="view-control-group"
-            title="Tamaño de la interfaz (Ctrl + / Ctrl − / Ctrl 0)"
-          >
-            <span className="view-tag">UI</span>
-            <button
-              className="view-mini-btn"
-              onClick={() => onAdjustUiScale(-0.05)}
-              disabled={uiScale <= 0.86}
-              title="Reducir interfaz (Ctrl −)"
-            >
-              <Minus size={11} />
-            </button>
-            <button
-              className="view-readout-btn"
-              onClick={onResetUiScale}
-              title="Restablecer tamaño (Ctrl 0)"
-            >
-              {Math.round(uiScale * 100)}%
-            </button>
-            <button
-              className="view-mini-btn"
-              onClick={() => onAdjustUiScale(0.05)}
-              disabled={uiScale >= 1.24}
-              title="Aumentar interfaz (Ctrl +)"
-            >
-              <Plus size={11} />
-            </button>
-          </div>
+              {/* Global UI Scale */}
+              <div
+                className="view-control-group"
+                title="Tamaño de la interfaz (Ctrl + / Ctrl − / Ctrl 0)"
+              >
+                <span className="view-tag">UI</span>
+                <button
+                  className="view-mini-btn"
+                  onClick={() => onAdjustUiScale(-0.05)}
+                  disabled={uiScale <= 0.86}
+                  title="Reducir interfaz (Ctrl −)"
+                >
+                  <Minus size={11} />
+                </button>
+                <button
+                  className="view-readout-btn"
+                  onClick={onResetUiScale}
+                  title="Restablecer tamaño (Ctrl 0)"
+                >
+                  {Math.round(uiScale * 100)}%
+                </button>
+                <button
+                  className="view-mini-btn"
+                  onClick={() => onAdjustUiScale(0.05)}
+                  disabled={uiScale >= 1.24}
+                  title="Aumentar interfaz (Ctrl +)"
+                >
+                  <Plus size={11} />
+                </button>
+              </div>
+            </>
+          )}
 
-          <span className="view-sep" />
-
-          <button className="shortcuts-link" onClick={onOpenShortcuts}>
-            <kbd>?</kbd> Atajos
-          </button>
+          {platformCapabilities.hasKeyboardShortcuts && (
+            <>
+              <span className="view-sep" />
+              <button className="shortcuts-link" onClick={onOpenShortcuts}>
+                <kbd>?</kbd> Atajos
+              </button>
+            </>
+          )}
         </div>
       </footer>
     );

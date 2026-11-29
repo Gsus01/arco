@@ -31,6 +31,10 @@ dirs = "7"
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
 
+# AAudio streams request PERFORMANCE_MODE_LOW_LATENCY and a real-time callback thread.
+[target.'cfg(target_os = "android")'.dependencies]
+cpal = { version = "0.18", features = ["realtime"] }
+
 # Keep FFT blazing fast even during `npm run tauri dev`
 [profile.dev.package.rustfft]
 opt-level = 3

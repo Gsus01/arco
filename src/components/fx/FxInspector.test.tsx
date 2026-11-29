@@ -131,9 +131,19 @@ describe("FxInspector component", () => {
     const inspector = screen.getByTestId("fx-inspector");
     expect(inspector).toHaveAttribute("data-mode", "sheet");
     expect(screen.queryByTestId("fx-mode-toggle-btn")).not.toBeInTheDocument();
+    // Bottom sheet shows one module per tab (Reverb / Ruido / EQ / Compresor).
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Reverb",
+      "Ruido",
+      "EQ",
+      "Compresor",
+    ]);
     expect(screen.getByTestId("fx-card-reverb")).toBeInTheDocument();
-    expect(screen.getByTestId("fx-card-denoise")).toBeInTheDocument();
+    expect(screen.queryByTestId("fx-card-eq")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "EQ" }));
+    expect(screen.getByRole("tab", { name: "EQ" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("fx-card-eq")).toBeInTheDocument();
-    expect(screen.getByTestId("fx-card-compressor")).toBeInTheDocument();
+    expect(screen.queryByTestId("fx-card-reverb")).not.toBeInTheDocument();
   });
 });

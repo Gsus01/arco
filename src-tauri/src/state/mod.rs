@@ -95,6 +95,8 @@ pub struct AppStateInner {
     /// Monotonic counter so an older sync never overrides the engine state of a newer one.
     pub(crate) sync_generation: AtomicU64,
     pub engine: AudioEngine,
+    /// Folder holding the in-app project library (one sub-folder per project).
+    pub projects_root: PathBuf,
 }
 
 #[derive(Clone)]
@@ -139,6 +141,7 @@ impl AppState {
             denoise_done: Condvar::new(),
             sync_generation: AtomicU64::new(0),
             engine,
+            projects_root,
         });
         Self(inner)
     }

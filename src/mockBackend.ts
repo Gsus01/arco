@@ -9,6 +9,7 @@ import type {
   ExportSummary,
   FxProcessingEvent,
   Project,
+  ProjectEntry,
   ReverbSettings,
   Take,
   TelemetrySnapshot,
@@ -78,6 +79,12 @@ export function getInitialScenarioFxUi(search?: string): {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+/** Mirrors Rust `project::file_slug`. */
+function fileSlug(name: string): string {
+  const slug = name.trim().replace(/[^\p{L}\p{N}_-]/gu, "_").slice(0, 48);
+  return slug.replace(/_/g, "") ? slug : "Proyecto";
 }
 
 function clone<T>(value: T): T {
@@ -432,6 +439,17 @@ export function createMockBackend(
   let idCounter = 100;
   let captureCancelled = false;
 
+  // In-app library: every project except the open one, keyed by directory.
+  const LIBRARY_ROOT = "/Users/demo/ArcoProjects";
+  const libraryProjects = new Map<string, Project>([
+    [`${LIBRARY_ROOT}/DuoBach`, makeMultitrackProject("Dúo Bach")],
+    [`${LIBRARY_ROOT}/EscalasDiarias`, makeEmptyProject("Escalas diarias")],
+  ]);
+  const libraryModifiedAt = new Map<string, number>([
+    [`${LIBRARY_ROOT}/DuoBach`, 1_764_000_000],
+    [`${LIBRARY_ROOT}/EscalasDiarias`, 1_763_000_000],
+  ]);
+
   if (scenario === "recording" && project.tracks[0]) {
     mode = "recording";
     recordingTrackId = project.tracks[0].id;
@@ -583,6 +601,40 @@ export function createMockBackend(
     }
   };
 
+  const listLibrary = (): ProjectEntry[] => {
+    const all = new Map(libraryProjects);
+    all.set(projectDir, project);
+    return [...all]
+      .map(([directory, p]) => ({
+        name: p.name,
+        directory,
+        modifiedAt:
+          directory === projectDir
+            ? Math.floor(Date.now() / 1000)
+            : libraryModifiedAt.get(directory) ?? 0,
+        trackCount: p.tracks.length,
+        takeCount: p.tracks.reduce((n, t) => n + t.takes.length, 0),
+      }))
+      .sort((a, b) => b.modifiedAt - a.modifiedAt);
+  };
+
+  /** Parks the open project in the library and makes `next` the workspace. */
+  const switchProject = (directory: string, next: Project): WorkspaceState => {
+    mode = "stopped";
+    playheadSecs = 0;
+    recordingTrackId = null;
+    recordingDurationSecs = 0;
+    recordingPeaks = [];
+    libraryProjects.set(projectDir, project);
+    libraryModifiedAt.set(projectDir, Math.floor(Date.now() / 1000));
+    libraryProjects.delete(directory);
+    projectDir = directory;
+    project = next;
+    selectedTrackId = project.tracks[0]?.id ?? null;
+    emitTelemetry();
+    return workspace();
+  };
+
   const workspace = (): WorkspaceState => ({
     projectDir,
     project: clone(project),
@@ -613,34 +665,57 @@ export function createMockBackend(
       return clone(audioConfig);
     },
 
-    createProject: async (directory, name) => {
-      mode = "stopped";
-      playheadSecs = 0;
-      recordingTrackId = null;
-      recordingDurationSecs = 0;
-      recordingPeaks = [];
-      projectDir = directory;
-      const cleanName = name.trim() || "Nuevo proyecto";
-      project = makeEmptyProject(cleanName);
-      selectedTrackId = project.tracks[0]?.id ?? null;
-      emitTelemetry();
-      return workspace();
-    },
+    createProject: async (directory, name) =>
+      switchProject(directory, makeEmptyProject(name.trim() || "Nuevo proyecto")),
 
     openProject: async (directory) => {
-      mode = "stopped";
-      playheadSecs = 0;
-      recordingTrackId = null;
-      recordingDurationSecs = 0;
-      recordingPeaks = [];
-      projectDir = directory;
       const folderName =
         directory.split(/[\\/]/).filter(Boolean).pop() ?? "Proyecto abierto";
-      project = makeMultitrackProject(folderName);
-      selectedTrackId = project.tracks[0]?.id ?? null;
-      emitTelemetry();
-      return workspace();
+      return switchProject(
+        directory,
+        libraryProjects.get(directory) ?? makeMultitrackProject(folderName)
+      );
     },
+
+    listLibraryProjects: async () => listLibrary(),
+
+    createLibraryProject: async (name) => {
+      const clean = name.trim() || "Nuevo proyecto";
+      const base = `${LIBRARY_ROOT}/${fileSlug(clean)}`;
+      let directory = base;
+      for (let n = 2; directory === projectDir || libraryProjects.has(directory); n++) {
+        directory = `${base}_${n}`;
+      }
+      return switchProject(directory, makeEmptyProject(clean));
+    },
+
+    renameLibraryProject: async (directory, name) => {
+      const target = directory === projectDir ? project : libraryProjects.get(directory);
+      if (!target) throw new Error("El proyecto no pertenece a la biblioteca de Arco.");
+      target.name = name.trim() || "Nuevo proyecto";
+      return listLibrary();
+    },
+
+    deleteLibraryProject: async (directory) => {
+      if (directory === projectDir) {
+        throw new Error(
+          "No se puede borrar el proyecto abierto. Abre otro proyecto primero."
+        );
+      }
+      if (!libraryProjects.delete(directory)) {
+        throw new Error("El proyecto no pertenece a la biblioteca de Arco.");
+      }
+      return listLibrary();
+    },
+
+    requestMicrophonePermission: async () => true,
+
+    shareFile: async () => {
+      // The browser preview has no share sheet; treat it as delivered.
+    },
+
+    saveToDownloads: async (path: string) =>
+      `Descargas/Arco/${path.split(/[\\/]/).pop() ?? "mezcla.wav"}`,
 
     updateProjectSettings: async (patch: ProjectSettingsPatch) => {
       if (patch.name !== undefined) project.name = patch.name;
@@ -960,7 +1035,7 @@ export function createMockBackend(
     },
 
     exportProjectWav: async (
-      outputPath: string,
+      outputPath: string | null,
       normalize: boolean
     ): Promise<ExportSummary> => {
       const anySolo = project.tracks.some((t) => t.solo);
@@ -989,7 +1064,9 @@ export function createMockBackend(
       }, 0);
 
       return {
-        outputPath,
+        outputPath:
+          outputPath ??
+          `/data/user/0/dev.arco.recorder/cache/exports/${fileSlug(project.name)}.wav`,
         durationSecs,
         peakDb: normalize ? -1.0 : -3.4,
         tracksIncluded: audibleTracks.length,

@@ -109,3 +109,33 @@ jobs:
 
       - name: Cargo tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  android:
+    name: Android cross-check (aarch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: cargo-android-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-android-
+
+      # Type-checks the AAudio / mobile-only code paths (`cfg(target_os = "android")`,
+      # `cfg(mobile)`) that the desktop jobs never compile. No NDK linking needed.
+      - name: Clippy (aarch64-linux-android)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android --lib -- -D warnings

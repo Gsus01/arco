@@ -6,6 +6,7 @@ import {
   FolderOpen,
   FolderPlus,
   Keyboard,
+  Library,
   Loader2,
   Mic,
   Play,
@@ -14,7 +15,7 @@ import {
   Sparkles,
   Square,
 } from "lucide-react";
-import { api, type ProjectSettingsPatch } from "../api";
+import { api, platformCapabilities, type ProjectSettingsPatch } from "../api";
 import type {
   AudioConfig,
   AudioDeviceList,
@@ -67,6 +68,7 @@ interface TopBarProps {
   onUpdateProject: (patch: ProjectSettingsPatch) => void;
   onNewProject: () => void;
   onOpenProject: () => void;
+  onOpenProjects: () => void;
   onOpenExport: () => void;
   onOpenCalibration: () => void;
   onOpenShortcuts: () => void;
@@ -98,6 +100,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUpdateProject,
   onNewProject,
   onOpenProject,
+  onOpenProjects,
   onOpenExport,
   onOpenCalibration,
   onOpenShortcuts,
@@ -214,24 +217,41 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="segmented-group">
           <button
             className="seg-btn"
-            data-testid="btn-new-project"
-            onClick={onNewProject}
+            data-testid="btn-projects"
+            onClick={() => {
+              closePopovers();
+              onOpenProjects();
+            }}
             disabled={isRecordingSession}
-            aria-label="Nuevo proyecto"
-            title="Nuevo proyecto"
+            aria-label="Proyectos"
+            title="Proyectos guardados"
           >
-            <FolderPlus size={14} />
+            <Library size={14} />
           </button>
-          <button
-            className="seg-btn"
-            data-testid="btn-open-project"
-            onClick={onOpenProject}
-            disabled={isRecordingSession}
-            aria-label="Abrir proyecto"
-            title="Abrir proyecto"
-          >
-            <FolderOpen size={14} />
-          </button>
+          {platformCapabilities.canPickDirectories && (
+            <>
+              <button
+                className="seg-btn"
+                data-testid="btn-new-project"
+                onClick={onNewProject}
+                disabled={isRecordingSession}
+                aria-label="Nuevo proyecto"
+                title="Nuevo proyecto"
+              >
+                <FolderPlus size={14} />
+              </button>
+              <button
+                className="seg-btn"
+                data-testid="btn-open-project"
+                onClick={onOpenProject}
+                disabled={isRecordingSession}
+                aria-label="Abrir proyecto"
+                title="Abrir proyecto"
+              >
+                <FolderOpen size={14} />
+              </button>
+            </>
+          )}
           <button
             className="seg-btn"
             data-testid="btn-export"
@@ -491,15 +511,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        <button
-          className="seg-btn standalone-btn"
-          data-testid="shortcuts-btn"
-          aria-label="Atajos de teclado"
-          onClick={onOpenShortcuts}
-          title="Atajos de teclado (?)"
-        >
-          <Keyboard size={14} />
-        </button>
+        {platformCapabilities.hasKeyboardShortcuts && (
+          <button
+            className="seg-btn standalone-btn"
+            data-testid="shortcuts-btn"
+            aria-label="Atajos de teclado"
+            onClick={onOpenShortcuts}
+            title="Atajos de teclado (?)"
+          >
+            <Keyboard size={14} />
+          </button>
+        )}
       </div>
     </header>
   );

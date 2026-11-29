@@ -302,6 +302,7 @@ fn build_output_stream_typed<T>(
     device: &cpal::Device,
     stream_cfg: cpal::StreamConfig,
     mut renderer: OutputRenderer,
+    shared: Arc<EngineShared>,
 ) -> AppResult<cpal::Stream>
 where
     T: cpal::SizedSample + FromSample<f32>,
@@ -312,7 +313,7 @@ where
             move |data: &mut [T], _| {
                 renderer.render(data, |s| <T as Sample>::from_sample(s.clamp(-1.0, 1.0)))
             },
-            |err| eprintln!("[Arco] Output callback error: {err}"),
+            move |err| super::report_stream_error(&shared, "Output", &err),
             None,
         )
         .map_err(|e| AppError::Audio(e.to_string()))?;
@@ -330,13 +331,13 @@ pub(crate) fn build_output_stream(
     let out_ch = cfg.channels() as usize;
     let fmt = cfg.sample_format();
     let stream_cfg: cpal::StreamConfig = cfg.into();
-    let renderer = OutputRenderer::new(shared, out_ch, out_sr);
+    let renderer = OutputRenderer::new(Arc::clone(&shared), out_ch, out_sr);
 
     match fmt {
-        SampleFormat::F32 => build_output_stream_typed::<f32>(device, stream_cfg, renderer),
-        SampleFormat::I32 => build_output_stream_typed::<i32>(device, stream_cfg, renderer),
-        SampleFormat::I24 => build_output_stream_typed::<I24>(device, stream_cfg, renderer),
-        SampleFormat::I16 => build_output_stream_typed::<i16>(device, stream_cfg, renderer),
+        SampleFormat::F32 => build_output_stream_typed::<f32>(device, stream_cfg, renderer, shared),
+        SampleFormat::I32 => build_output_stream_typed::<i32>(device, stream_cfg, renderer, shared),
+        SampleFormat::I24 => build_output_stream_typed::<I24>(device, stream_cfg, renderer, shared),
+        SampleFormat::I16 => build_output_stream_typed::<i16>(device, stream_cfg, renderer, shared),
         unsupported => Err(AppError::Audio(format!(
             "Formato de salida no soportado: {unsupported:?}"
         ))),

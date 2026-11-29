@@ -75,6 +75,27 @@ pub(crate) struct EngineShared {
     pub(crate) recording_track_id: Mutex<Option<String>>,
     pub(crate) active_capture: Mutex<Option<ActiveCapture>>,
     pub(crate) noise_capture_buf: Mutex<Vec<f32>>,
+
+    /// Set by stream error callbacks when the device vanished (headset unplugged, AAudio
+    /// route lost) so the controller thread rebuilds the streams.
+    pub(crate) streams_lost: AtomicBool,
+    /// True while a capture stream is open: recording without one would save silence.
+    pub(crate) input_active: AtomicBool,
+    /// Streams were released because the app went to the background (mobile `onPause`).
+    pub(crate) suspended: AtomicBool,
+}
+
+/// Stream error callback shared by input and output streams. It runs on the audio
+/// thread for xruns, so it only prints for rare, actionable errors.
+pub(crate) fn report_stream_error(shared: &EngineShared, label: &str, err: &cpal::Error) {
+    match err.kind() {
+        cpal::ErrorKind::Xrun => {}
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
+            shared.streams_lost.store(true, Ordering::Release);
+            eprintln!("[Arco] {label} stream lost ({err}); reopening");
+        }
+        _ => eprintln!("[Arco] {label} callback error: {err}"),
+    }
 }
 
 impl EngineShared {
@@ -125,6 +146,9 @@ impl EngineShared {
             recording_track_id: Mutex::new(None),
             active_capture: Mutex::new(None),
             noise_capture_buf: Mutex::new(Vec::new()),
+            streams_lost: AtomicBool::new(false),
+            input_active: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
         }
     }
 
@@ -294,8 +318,57 @@ impl AudioEngine {
     }
 
     pub fn capture_noise_samples(&self, duration_secs: f32) -> AppResult<Vec<f32>> {
+        self.ensure_input_active()?;
         self.stop_playback();
         capture::capture_noise_samples(&self.shared, duration_secs)
+    }
+
+    /// Whether a capture stream is currently open.
+    pub fn input_active(&self) -> bool {
+        self.shared.input_active.load(Ordering::Acquire)
+    }
+
+    fn ensure_input_active(&self) -> AppResult<()> {
+        if self.input_active() {
+            Ok(())
+        } else {
+            Err(AppError::Audio(
+                "No hay entrada de audio activa. Concede el permiso de micrófono y revisa el dispositivo de entrada en Ajustes de audio.".to_string(),
+            ))
+        }
+    }
+
+    /// Releases the audio devices when the app goes to the background (mobile `onPause`).
+    /// An ongoing take keeps its streams so the recording is not cut.
+    pub fn suspend_for_background(&self) {
+        let mode = TransportMode::from_u8(self.shared.mode.load(Ordering::Acquire));
+        if matches!(
+            mode,
+            TransportMode::Recording | TransportMode::CountingIn | TransportMode::PreDelay
+        ) {
+            return;
+        }
+        self.stop_playback();
+        self.shared.suspended.store(true, Ordering::Release);
+        // Fire-and-forget: the UI thread must not wait for the device to close.
+        let (tx, _rx) = mpsc::channel();
+        let _ = self.device_tx.send(DeviceThreadCmd::PauseStreams(tx));
+    }
+
+    /// Reopens the streams released by [`Self::suspend_for_background`] (mobile `onResume`).
+    pub fn resume_from_background(&self) {
+        if self.shared.suspended.swap(false, Ordering::AcqRel) {
+            let (tx, _rx) = mpsc::channel();
+            let _ = self
+                .device_tx
+                .send(DeviceThreadCmd::ResumeStreams(self.get_config(), tx));
+        }
+    }
+
+    /// Reopens the streams with the current config (e.g. right after the microphone
+    /// permission is granted).
+    pub fn reopen_streams(&self) -> AppResult<()> {
+        self.set_config(self.get_config())
     }
 
     pub fn start_recording(
@@ -307,6 +380,7 @@ impl AudioEngine {
         pre_delay_secs: u8,
         count_in_bars: u8,
     ) -> AppResult<()> {
+        self.ensure_input_active()?;
         transport::start_recording(
             &self.shared,
             track_id,

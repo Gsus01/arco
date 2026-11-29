@@ -157,3 +157,37 @@ describe("createMockBackend", () => {
     expect(summary.peakDb).toBe(-1.0);
   });
 });
+
+describe("mockBackend project library (mobile project manager)", () => {
+  it("lists, creates, renames and deletes library projects like the Rust commands", async () => {
+    const backend = createMockBackend("multitrack");
+    try {
+      const initial = await backend.listLibraryProjects();
+      expect(initial.map((p) => p.name)).toContain("Cuarteto en Re menor");
+      expect(initial).toHaveLength(3);
+
+      const ws = await backend.createLibraryProject("Dúo / Re menor");
+      expect(ws.project.name).toBe("Dúo / Re menor");
+      expect(ws.projectDir).toBe("/Users/demo/ArcoProjects/Dúo___Re_menor");
+
+      const old = initial.find((p) => p.name === "Cuarteto en Re menor")!;
+      const renamed = await backend.renameLibraryProject(old.directory, "Cuarteto revisado");
+      expect(renamed.find((p) => p.directory === old.directory)?.name).toBe(
+        "Cuarteto revisado"
+      );
+
+      await expect(backend.deleteLibraryProject(ws.projectDir)).rejects.toThrow(
+        /proyecto abierto/
+      );
+      const afterDelete = await backend.deleteLibraryProject(old.directory);
+      expect(afterDelete.some((p) => p.directory === old.directory)).toBe(false);
+
+      await backend.openProject(initial.find((p) => p.name === "Dúo Bach")!.directory);
+      // No save dialog on Android: a null path exports into the app cache for sharing.
+      const summary = await backend.exportProjectWav(null, true);
+      expect(summary.outputPath).toMatch(/cache\/exports\/Dúo_Bach\.wav$/);
+    } finally {
+      backend.dispose();
+    }
+  });
+});

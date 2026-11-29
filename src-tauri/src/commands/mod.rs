@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod export;
 pub mod fx;
+pub mod mobile;
 pub mod project;
 pub mod tracks;
 pub mod transport;

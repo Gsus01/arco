@@ -1,6 +1,6 @@
 import React from "react";
 import { Activity, Headphones, Mic, RefreshCw } from "lucide-react";
-import type { ProjectSettingsPatch } from "../api";
+import { platformCapabilities, type ProjectSettingsPatch } from "../api";
 import type { AudioConfig, AudioDeviceList, InputChannelMode } from "../types";
 import { NumberStepper } from "./NumberStepper";
 
@@ -83,24 +83,33 @@ export const AudioSettingsPopover: React.FC<AudioSettingsPopoverProps> = React.m
             </select>
           </label>
 
-          <div className="popover-row">
-            <span>Captura RAW</span>
-            <button
-              className={`switch-pill ${audioConfig.rawInputMode ? "on" : ""}`}
-              disabled={isRecordingSession}
-              onClick={() =>
-                onAudioConfigChange({
-                  ...audioConfig,
-                  rawInputMode: !audioConfig.rawInputMode,
-                })
-              }
-            >
-              {audioConfig.rawInputMode ? "ON" : "OFF"}
-            </button>
-          </div>
-          <div className="popover-hint">
-            Omite el procesado automático de micrófono del sistema.
-          </div>
+          {platformCapabilities.hasRawInputToggle ? (
+            <>
+              <div className="popover-row">
+                <span>Captura RAW</span>
+                <button
+                  className={`switch-pill ${audioConfig.rawInputMode ? "on" : ""}`}
+                  disabled={isRecordingSession}
+                  onClick={() =>
+                    onAudioConfigChange({
+                      ...audioConfig,
+                      rawInputMode: !audioConfig.rawInputMode,
+                    })
+                  }
+                >
+                  {audioConfig.rawInputMode ? "ON" : "OFF"}
+                </button>
+              </div>
+              <div className="popover-hint">
+                Omite el procesado automático de micrófono del sistema.
+              </div>
+            </>
+          ) : (
+            <div className="popover-hint" data-testid="android-audio-hint">
+              AAudio en modo baja latencia, sin el procesado de voz del sistema. Los
+              auriculares Bluetooth añaden mucha latencia: usa cable o USB-C para grabar.
+            </div>
+          )}
 
           <label className="popover-stack">
             <span className="popover-label">

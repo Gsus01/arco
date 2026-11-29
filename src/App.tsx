@@ -3,20 +3,30 @@ import { api } from "./api";
 import { CalibrationModal } from "./components/CalibrationModal";
 import { ExportModal } from "./components/ExportModal";
 import { FxInspector } from "./components/fx/FxInspector";
+import { ProjectManagerModal } from "./components/ProjectManagerModal";
 import { RecordingHud } from "./components/RecordingHud";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
 import { TopBar, type OpenPopover } from "./components/TopBar";
 import { TrackList } from "./components/TrackList";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useMediaQuery } from "./hooks/useMediaQuery";
 import { useTelemetry } from "./hooks/useTelemetry";
 import { useTimelineViewport } from "./hooks/useTimelineViewport";
 import { useUiPreferences } from "./hooks/useUiPreferences";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { getInitialScenarioFxUi } from "./mockBackend";
+import { platformCapabilities } from "./platform/capabilities";
 import { TRACK_COLORS } from "./utils/format";
 
 type FxTarget = "global" | string | null;
+
+// Breakpoints shared with src/styles (phone portrait / narrow window, and tablet portrait).
+const COMPACT_QUERY = "(max-width: 640px)";
+const SHEET_FX_QUERY = "(max-width: 900px)";
+// Fits name + Rec/Mute/Solo/FX touch targets (4 x 44 px) on a phone.
+const COMPACT_HEADER_WIDTH = 212;
+const COMPACT_MIN_TRACK_HEIGHT = 104;
 
 export default function App() {
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
@@ -27,6 +37,9 @@ export default function App() {
   const [showCalibration, setShowCalibration] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showProjects, setShowProjects] = useState(false);
+  const compactLayout = useMediaQuery(COMPACT_QUERY);
+  const narrowLayout = useMediaQuery(SHEET_FX_QUERY);
 
   const lastFxTargetRef = useRef<"global" | string>("global");
   const fxTargetRef = useRef(fxTarget);
@@ -48,6 +61,12 @@ export default function App() {
   }, []);
 
   const prefs = useUiPreferences();
+  const headerWidth = compactLayout ? COMPACT_HEADER_WIDTH : prefs.headerWidth;
+  const trackHeight = compactLayout
+    ? Math.max(prefs.trackHeight, COMPACT_MIN_TRACK_HEIGHT)
+    : prefs.trackHeight;
+  const fxPanelMode =
+    narrowLayout || !platformCapabilities.supportsFloatingFx ? "sheet" : prefs.fxPanelMode;
   const {
     telemetry,
     telemetryRef,
@@ -81,7 +100,7 @@ export default function App() {
     totalDurationSecs: telemetry.totalDurationSecs,
     recordingDurationSecs: telemetry.recordingDurationSecs,
     savingTake: ws.savingTake,
-    headerWidth: prefs.headerWidth,
+    headerWidth,
     setHeaderWidth: prefs.setHeaderWidth,
     uiScale: prefs.uiScale,
   });
@@ -126,6 +145,12 @@ export default function App() {
   const handleCloseCalibration = useCallback(() => setShowCalibration(false), []);
   const handleOpenExport = useCallback(() => setShowExport(true), []);
   const handleCloseExport = useCallback(() => setShowExport(false), []);
+  const handleOpenProjects = useCallback(() => setShowProjects(true), []);
+  const handleCloseProjects = useCallback(() => setShowProjects(false), []);
+  const handleRenameCurrent = useCallback(
+    (name: string) => void ws.updateProject({ name }),
+    [ws.updateProject]
+  );
 
   const handleToggleRecordDefault = useCallback(() => {
     void ws.startOrStopRecord();
@@ -139,7 +164,7 @@ export default function App() {
     fxTarget,
     setFxTarget,
     lastFxTargetRef,
-    fxPanelMode: prefs.fxPanelMode,
+    fxPanelMode,
     openPopover,
     closePopovers,
     isRecordingSession,
@@ -176,12 +201,12 @@ export default function App() {
     targetIdx >= 0 ? TRACK_COLORS[targetIdx % TRACK_COLORS.length] : TRACK_COLORS[0];
 
   const shellStyle = {
-    "--header-width": `${prefs.headerWidth}px`,
+    "--header-width": `${headerWidth}px`,
     "--ui-scale": String(prefs.uiScale),
   } as React.CSSProperties;
 
   return (
-    <div className="app-shell" style={shellStyle}>
+    <div className={`app-shell ${compactLayout ? "layout-compact" : ""}`} style={shellStyle}>
       <TopBar
         project={project}
         projectDir={ws.projectDir}
@@ -201,6 +226,7 @@ export default function App() {
         onUpdateProject={ws.updateProject}
         onNewProject={ws.newProject}
         onOpenProject={ws.openProject}
+        onOpenProjects={handleOpenProjects}
         onOpenExport={handleOpenExport}
         onOpenCalibration={handleOpenCalibration}
         onOpenShortcuts={handleOpenShortcuts}
@@ -222,8 +248,9 @@ export default function App() {
             savingTake={ws.savingTake}
             selectedTrackId={ws.selectedTrackId}
             fxTarget={fxTarget}
-            headerWidth={prefs.headerWidth}
-            trackHeight={prefs.trackHeight}
+            headerWidth={headerWidth}
+            trackHeight={trackHeight}
+            compact={compactLayout}
             timelineZoom={viewport.timelineZoom}
             visibleDuration={viewport.visibleDuration}
             laneWidthPx={viewport.laneWidthPx}
@@ -260,7 +287,7 @@ export default function App() {
             project={project}
             targetTrack={targetTrack}
             targetTrackColor={targetColor}
-            mode={prefs.fxPanelMode}
+            mode={fxPanelMode}
             onModeChange={prefs.setFxPanelMode}
             dockWidth={prefs.fxDockWidth}
             onDockWidthChange={prefs.setFxDockWidth}
@@ -286,7 +313,7 @@ export default function App() {
         projectDir={ws.projectDir}
         statusMessage={ws.statusMessage}
         timelineZoom={viewport.timelineZoom}
-        trackHeight={prefs.trackHeight}
+        trackHeight={trackHeight}
         uiScale={prefs.uiScale}
         onAdjustTimelineZoom={viewport.adjustTimelineZoom}
         onResetTimelineZoom={viewport.resetTimelineZoom}
@@ -307,6 +334,17 @@ export default function App() {
       {showExport && <ExportModal project={project} onClose={handleCloseExport} />}
 
       {showShortcuts && <ShortcutsModal onClose={handleCloseShortcuts} />}
+
+      {showProjects && (
+        <ProjectManagerModal
+          currentDir={ws.projectDir}
+          busy={isRecordingSession || Boolean(ws.savingTake)}
+          onOpen={ws.openLibraryProject}
+          onCreate={ws.createLibraryProject}
+          onRenameCurrent={handleRenameCurrent}
+          onClose={handleCloseProjects}
+        />
+      )}
     </div>
   );
 }

@@ -26,6 +26,9 @@ export {
   type TrackFxState,
 } from "./fxHelpers";
 
+// Order matches the child modules below (sheet mode shows one per tab).
+const FX_TAB_LABELS = ["Reverb", "Ruido", "EQ", "Compresor"] as const;
+
 interface FxInspectorProps {
   project: Project;
   targetTrack: Track | null; // null = Global FX; Track = Per-track FX
@@ -199,6 +202,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
       outputPeakL={telemetry.outputPeakL}
       outputPeakR={telemetry.outputPeakR}
       onClose={onClose}
+      tabLabels={FX_TAB_LABELS}
     >
       <ReverbPanel
         reverb={reverb}
