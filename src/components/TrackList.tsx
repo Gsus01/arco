@@ -18,6 +18,7 @@ interface TrackListProps {
   fxTarget: "global" | string | null;
   headerWidth: number;
   trackHeight: number;
+  compact: boolean;
   timelineZoom: number;
   visibleDuration: number;
   laneWidthPx: number;
@@ -44,6 +45,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   fxTarget,
   headerWidth,
   trackHeight,
+  compact,
   timelineZoom,
   visibleDuration,
   laneWidthPx,
@@ -63,12 +65,14 @@ export const TrackList: React.FC<TrackListProps> = ({
   return (
     <>
       {/* Full-height draggable column splitter between Track Headers and Waveforms */}
-      <div
-        className="header-col-resizer"
-        style={{ left: headerWidth - 2 }}
-        onPointerDown={onHeaderResizeStart}
-        title="Arrastra para ajustar el ancho de las cabeceras de pista"
-      />
+      {!compact && (
+        <div
+          className="header-col-resizer"
+          style={{ left: headerWidth - 2 }}
+          onPointerDown={onHeaderResizeStart}
+          title="Arrastra para ajustar el ancho de las cabeceras de pista"
+        />
+      )}
 
       {/* Single Scroll Container: Sticky Top Ruler + Sticky Left Headers + Synchronized Horizontal Zoom */}
       <div className="arrangement-scroll" ref={arrangementScrollRef}>
@@ -128,6 +132,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   visibleDuration={visibleDuration}
                   laneWidthPx={laneWidthPx}
                   trackHeightPx={trackHeight}
+                  compact={compact}
                   recordingDurationSecs={
                     isSavingThis
                       ? savingTake.durationSecs

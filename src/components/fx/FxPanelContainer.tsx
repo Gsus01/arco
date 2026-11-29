@@ -33,6 +33,8 @@ interface FxPanelContainerProps {
   outputPeakL: number;
   outputPeakR: number;
   onClose: () => void;
+  /** Tab names for the `sheet` (mobile) mode, one per child module. */
+  tabLabels?: readonly string[];
   children: React.ReactNode;
 }
 
@@ -59,9 +61,13 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
   outputPeakL,
   outputPeakR,
   onClose,
+  tabLabels,
   children,
 }) => {
   const [pulsing, setPulsing] = useState(false);
+  const [activeTab, setActiveTab] = useState(0);
+  const isSheet = mode === "sheet";
+  const modules = React.Children.toArray(children);
 
   useEffect(() => {
     if (focusPulseKey <= 0) return;
@@ -173,150 +179,172 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
       : undefined;
 
   return (
-    <aside
-      className={`fx-inspector ${mode} ${pulsing ? "fx-pulse" : ""}`}
-      data-testid="fx-inspector"
-      data-mode={mode}
-      aria-label={ariaLabel}
-      style={panelStyle}
-    >
-      {mode === "docked" && (
-        <div
-          className="fx-dock-resizer"
-          onPointerDown={handleDockResizeStart}
-          title="Arrastra para redimensionar el panel"
-        />
-      )}
-
-      <div
-        className={`fx-inspector-header ${mode === "floating" ? "draggable" : ""}`}
-        onPointerDown={handleFloatDragStart}
+    <>
+      {isSheet && <div className="fx-sheet-backdrop" onClick={onClose} />}
+      <aside
+        className={`fx-inspector ${mode} ${pulsing ? "fx-pulse" : ""}`}
+        data-testid="fx-inspector"
+        data-mode={mode}
+        aria-label={ariaLabel}
+        style={panelStyle}
       >
-        <div className="fx-title-wrap">
-          {mode === "floating" && (
-            <GripHorizontal size={13} className="fx-drag-grip" />
-          )}
-          {trackColor && (
-            <span
-              className="scope-track-dot"
-              style={{ backgroundColor: trackColor }}
-            />
-          )}
-          <span className="fx-inspector-title" data-testid="fx-inspector-title">
-            {title}
-          </span>
-          {processing && (
-            <span className="fx-header-busy" title="Aplicando reducción de ruido">
-              <Loader2 size={11} className="spin" />
+        {mode === "docked" && (
+          <div
+            className="fx-dock-resizer"
+            onPointerDown={handleDockResizeStart}
+            title="Arrastra para redimensionar el panel"
+          />
+        )}
+  
+        <div
+          className={`fx-inspector-header ${mode === "floating" ? "draggable" : ""}`}
+          onPointerDown={handleFloatDragStart}
+        >
+          <div className="fx-title-wrap">
+            {mode === "floating" && (
+              <GripHorizontal size={13} className="fx-drag-grip" />
+            )}
+            {trackColor && (
+              <span
+                className="scope-track-dot"
+                style={{ backgroundColor: trackColor }}
+              />
+            )}
+            <span className="fx-inspector-title" data-testid="fx-inspector-title">
+              {title}
             </span>
-          )}
-        </div>
-
-        <div className="fx-header-actions">
-          {showResetToGlobal && onResetToGlobal && (
+            {processing && (
+              <span className="fx-header-busy" title="Aplicando reducción de ruido">
+                <Loader2 size={11} className="spin" />
+              </span>
+            )}
+          </div>
+  
+          <div className="fx-header-actions">
+            {showResetToGlobal && onResetToGlobal && (
+              <button
+                className="fx-reset-track-btn"
+                data-testid="fx-reset-track-btn"
+                onClick={onResetToGlobal}
+                title="Restablecer para igualar a los FX globales"
+              >
+                <RotateCcw size={11} />
+                <span>Igualar a global</span>
+              </button>
+            )}
+  
             <button
-              className="fx-reset-track-btn"
-              data-testid="fx-reset-track-btn"
-              onClick={onResetToGlobal}
-              title="Restablecer para igualar a los FX globales"
+              className={`fx-master-power ${powerColorClass}`}
+              data-testid="fx-master-power-btn"
+              aria-label={powerLabel}
+              aria-pressed={isPowerOn}
+              onClick={onTogglePower}
+              title={powerTitle}
             >
-              <RotateCcw size={11} />
-              <span>Igualar a global</span>
+              <Power size={12} />
             </button>
-          )}
-
-          <button
-            className={`fx-master-power ${powerColorClass}`}
-            data-testid="fx-master-power-btn"
-            aria-label={powerLabel}
-            aria-pressed={isPowerOn}
-            onClick={onTogglePower}
-            title={powerTitle}
-          >
-            <Power size={12} />
-          </button>
-
-          {mode !== "sheet" && (
+  
+            {mode !== "sheet" && (
+              <button
+                className="icon-btn"
+                data-testid="fx-mode-toggle-btn"
+                aria-label={
+                  mode === "floating"
+                    ? "Anclar al lateral derecho"
+                    : "Abrir como ventana flotante"
+                }
+                onClick={() =>
+                  onModeChange(mode === "floating" ? "docked" : "floating")
+                }
+                title={
+                  mode === "floating"
+                    ? "Anclar al lateral derecho"
+                    : "Abrir como ventana flotante"
+                }
+              >
+                {mode === "floating" ? (
+                  <PanelRight size={14} />
+                ) : (
+                  <PictureInPicture2 size={14} />
+                )}
+              </button>
+            )}
+  
             <button
               className="icon-btn"
-              data-testid="fx-mode-toggle-btn"
-              aria-label={
-                mode === "floating"
-                  ? "Anclar al lateral derecho"
-                  : "Abrir como ventana flotante"
-              }
-              onClick={() =>
-                onModeChange(mode === "floating" ? "docked" : "floating")
-              }
-              title={
-                mode === "floating"
-                  ? "Anclar al lateral derecho"
-                  : "Abrir como ventana flotante"
-              }
+              data-testid="fx-close-btn"
+              aria-label="Cerrar panel de FX"
+              onClick={onClose}
+              title="Cerrar (E)"
             >
-              {mode === "floating" ? (
-                <PanelRight size={14} />
-              ) : (
-                <PictureInPicture2 size={14} />
-              )}
+              <X size={15} />
             </button>
-          )}
-
-          <button
-            className="icon-btn"
-            data-testid="fx-close-btn"
-            aria-label="Cerrar panel de FX"
-            onClick={onClose}
-            title="Cerrar (E)"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </div>
-
-      <div className="fx-rack-scroll">
-        <div className="fx-cards-grid">{children}</div>
-      </div>
-
-      <div className="fx-output-footer">
-        <span className="out-meter-label">SALIDA</span>
-        <div className="out-meter-bars">
-          <div className="out-bar-track">
-            <div
-              className={`out-bar-fill ${
-                outPctL > 92 ? "hot" : outPctL > 74 ? "warm" : ""
-              }`}
-              style={{ width: `${outPctL}%` }}
-            />
-          </div>
-          <div className="out-bar-track">
-            <div
-              className={`out-bar-fill ${
-                outPctR > 92 ? "hot" : outPctR > 74 ? "warm" : ""
-              }`}
-              style={{ width: `${outPctR}%` }}
-            />
           </div>
         </div>
-      </div>
-
-      {mode === "floating" && (
-        <>
-          <div
-            className="fx-float-edge-x"
-            onPointerDown={(e) => handleFloatResizeStart(e, "x")}
-          />
-          <div
-            className="fx-float-edge-y"
-            onPointerDown={(e) => handleFloatResizeStart(e, "y")}
-          />
-          <div
-            className="fx-float-corner"
-            onPointerDown={(e) => handleFloatResizeStart(e, "both")}
-            title="Arrastra para redimensionar"
-          />
-        </>
-      )}
-    </aside>
+  
+        {isSheet && tabLabels && (
+          <div className="fx-sheet-tabs" role="tablist" aria-label="Módulos de FX">
+            {tabLabels.map((label, i) => (
+              <button
+                key={label}
+                role="tab"
+                className={`fx-sheet-tab ${i === activeTab ? "active" : ""}`}
+                data-testid={`fx-tab-${i}`}
+                aria-selected={i === activeTab}
+                onClick={() => setActiveTab(i)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+  
+        <div className="fx-rack-scroll">
+          <div className="fx-cards-grid">
+            {isSheet && tabLabels ? modules[activeTab] : children}
+          </div>
+        </div>
+  
+        <div className="fx-output-footer">
+          <span className="out-meter-label">SALIDA</span>
+          <div className="out-meter-bars">
+            <div className="out-bar-track">
+              <div
+                className={`out-bar-fill ${
+                  outPctL > 92 ? "hot" : outPctL > 74 ? "warm" : ""
+                }`}
+                style={{ width: `${outPctL}%` }}
+              />
+            </div>
+            <div className="out-bar-track">
+              <div
+                className={`out-bar-fill ${
+                  outPctR > 92 ? "hot" : outPctR > 74 ? "warm" : ""
+                }`}
+                style={{ width: `${outPctR}%` }}
+              />
+            </div>
+          </div>
+        </div>
+  
+        {mode === "floating" && (
+          <>
+            <div
+              className="fx-float-edge-x"
+              onPointerDown={(e) => handleFloatResizeStart(e, "x")}
+            />
+            <div
+              className="fx-float-edge-y"
+              onPointerDown={(e) => handleFloatResizeStart(e, "y")}
+            />
+            <div
+              className="fx-float-corner"
+              onPointerDown={(e) => handleFloatResizeStart(e, "both")}
+              title="Arrastra para redimensionar"
+            />
+          </>
+        )}
+      </aside>
+    </>
   );
 };

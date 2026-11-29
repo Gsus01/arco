@@ -12,6 +12,9 @@ interface UseTimelineViewportOptions {
   uiScale: number;
 }
 
+/** Narrowest lane at 100% zoom (a phone leaves ~200 px beside the compact headers). */
+const MIN_LANE_WIDTH = 160;
+
 export function useTimelineViewport({
   project,
   totalDurationSecs,
@@ -47,38 +50,72 @@ export function useTimelineViewport({
     return () => ro.disconnect();
   }, [hasProject]);
 
-  // Mouse-anchored Ctrl+Wheel timeline zoom & Shift+Wheel horizontal scroll
+  // Ctrl+Wheel / pinch zoom anchored at a screen x, plus Shift+Wheel horizontal scroll
   useEffect(() => {
     const el = arrangementScrollRef.current;
     if (!el) return;
 
+    const zoomAt = (clientX: number, nextZoom: (prev: number) => number) => {
+      const rect = el.getBoundingClientRect();
+      const curHeaderW = headerWidthRef.current;
+      const cursorX = (clientX - rect.left) / uiScaleRef.current;
+      setTimelineZoom((prev) => {
+        const next = Math.max(1, Math.min(12, Math.round(nextZoom(prev) * 100) / 100));
+        const oldLane = Math.max(MIN_LANE_WIDTH, el.clientWidth - curHeaderW) * prev;
+        const newLane = Math.max(MIN_LANE_WIDTH, el.clientWidth - curHeaderW) * next;
+        const laneCursor = Math.max(0, cursorX - curHeaderW);
+        const frac = oldLane > 0 ? (el.scrollLeft + laneCursor) / oldLane : 0;
+        window.requestAnimationFrame(() => {
+          el.scrollLeft = Math.max(0, frac * newLane - laneCursor);
+        });
+        return next;
+      });
+    };
+
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey) {
         e.preventDefault();
-        const rect = el.getBoundingClientRect();
-        const curHeaderW = headerWidthRef.current;
-        const cursorX = (e.clientX - rect.left) / uiScaleRef.current;
         const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-
-        setTimelineZoom((prev) => {
-          const next = Math.max(1, Math.min(12, Math.round(prev * factor * 100) / 100));
-          const oldLane = Math.max(260, el.clientWidth - curHeaderW) * prev;
-          const newLane = Math.max(260, el.clientWidth - curHeaderW) * next;
-          const laneCursor = Math.max(0, cursorX - curHeaderW);
-          const frac = oldLane > 0 ? (el.scrollLeft + laneCursor) / oldLane : 0;
-          window.requestAnimationFrame(() => {
-            el.scrollLeft = Math.max(0, frac * newLane - laneCursor);
-          });
-          return next;
-        });
+        zoomAt(e.clientX, (prev) => prev * factor);
       } else if (e.shiftKey && timelineZoomRef.current > 1) {
         e.preventDefault();
         el.scrollLeft += e.deltaY;
       }
     };
 
+    // Two-finger pinch zooms the timeline; one finger keeps native scrolling
+    // (`touch-action: pan-x pan-y` on the container disables page pinch-zoom).
+    let pinch: { spread: number; zoom: number } | null = null;
+    const spreadOf = (t: TouchList) =>
+      Math.max(1, Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY));
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        pinch = { spread: spreadOf(e.touches), zoom: timelineZoomRef.current };
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+      const { spread, zoom } = pinch;
+      const ratio = spreadOf(e.touches) / spread;
+      zoomAt((e.touches[0].clientX + e.touches[1].clientX) / 2, () => zoom * ratio);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+    };
+
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd);
+    el.addEventListener("touchcancel", onTouchEnd);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
   }, [hasProject]);
 
   const visibleDuration = useMemo(() => {
@@ -97,7 +134,7 @@ export function useTimelineViewport({
     return raw > 16 ? raw * 1.12 : 16;
   }, [project, totalDurationSecs, recordingDurationSecs, savingTake]);
 
-  const baseLaneWidth = Math.max(260, stageWidth - headerWidth);
+  const baseLaneWidth = Math.max(MIN_LANE_WIDTH, stageWidth - headerWidth);
   const laneWidthPx = Math.round(baseLaneWidth * timelineZoom);
 
   const adjustTimelineZoom = useCallback((factor: number) => {
@@ -106,7 +143,7 @@ export function useTimelineViewport({
     setTimelineZoom((prev) => {
       const next = Math.max(1, Math.min(12, Math.round(prev * factor * 100) / 100));
       if (el) {
-        const base = Math.max(260, el.clientWidth - curHeaderW);
+        const base = Math.max(MIN_LANE_WIDTH, el.clientWidth - curHeaderW);
         const centerOffset = base * 0.5;
         const frac = (el.scrollLeft + centerOffset) / (base * prev);
         window.requestAnimationFrame(() => {

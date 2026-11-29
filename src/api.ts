@@ -11,6 +11,7 @@ import type {
   ExportSummary,
   FxProcessingEvent,
   Project,
+  ProjectEntry,
   ReverbSettings,
   TelemetrySnapshot,
   WorkspaceState,
@@ -69,6 +70,11 @@ export interface ArcoApi {
 
   createProject: (directory: string, name: string) => Promise<WorkspaceState>;
   openProject: (directory: string) => Promise<WorkspaceState>;
+  // In-app project library (sub-folders of the app projects root; no folder picker needed).
+  listLibraryProjects: () => Promise<ProjectEntry[]>;
+  createLibraryProject: (name: string) => Promise<WorkspaceState>;
+  renameLibraryProject: (directory: string, name: string) => Promise<ProjectEntry[]>;
+  deleteLibraryProject: (directory: string) => Promise<ProjectEntry[]>;
   updateProjectSettings: (patch: ProjectSettingsPatch) => Promise<Project>;
   captureNoiseProfile: (trackId?: string | null) => Promise<Project>;
   cancelNoiseCapture: () => Promise<void>;
@@ -89,8 +95,14 @@ export interface ArcoApi {
   resetInputClip: () => Promise<void>;
 
   runLatencyCalibration: () => Promise<CalibrationResult>;
-  exportProjectWav: (outputPath: string, normalize: boolean) => Promise<ExportSummary>;
+  /** `outputPath: null` lets the backend pick an app-cache path (mobile, no save dialog). */
+  exportProjectWav: (outputPath: string | null, normalize: boolean) => Promise<ExportSummary>;
   revealInExplorer: (path: string) => Promise<void>;
+
+  // Mobile platform services (Android); resolve trivially elsewhere.
+  requestMicrophonePermission: () => Promise<boolean>;
+  shareFile: (path: string) => Promise<void>;
+  saveToDownloads: (path: string) => Promise<string>;
 
   pickProjectDirectory: (title: string) => Promise<string | null>;
   pickExportWavPath: (defaultName: string) => Promise<string | null>;

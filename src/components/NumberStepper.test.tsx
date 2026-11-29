@@ -53,3 +53,26 @@ describe("PanKnob", () => {
     expect(onChange).toHaveBeenCalledWith(0);
   });
 });
+
+describe("NumberStepper touch hold", () => {
+  it("steps once on press and auto-repeats while held, without a double step on click", () => {
+    vi.useFakeTimers();
+    try {
+      const onChange = vi.fn();
+      render(<NumberStepper value={0} min={-150} max={150} onChange={onChange} />);
+      const plus = screen.getByTitle("Aumentar");
+
+      fireEvent.pointerDown(plus, { button: 0 });
+      expect(onChange).toHaveBeenLastCalledWith(1);
+      vi.advanceTimersByTime(420 + 70);
+      expect(onChange).toHaveBeenLastCalledWith(3);
+
+      fireEvent.pointerUp(window);
+      fireEvent.click(plus);
+      vi.advanceTimersByTime(1000);
+      expect(onChange).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

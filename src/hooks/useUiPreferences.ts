@@ -52,8 +52,9 @@ export function useUiPreferences() {
   const [fxDockWidth, setFxDockWidth] = useState<number>(() =>
     readNumberPref("arco.fxDockWidth", 336, 280, 560)
   );
+  // Mobile has no Ctrl +/− zoom: the layout adapts with breakpoints instead.
   const [uiScale, setUiScale] = useState<number>(() =>
-    readNumberPref("arco.uiScale", 1.0, 0.85, 1.25)
+    platformCapabilities.canScaleUi ? readNumberPref("arco.uiScale", 1.0, 0.85, 1.25) : 1
   );
   const [fxFloatRect, setFxFloatRect] = useState<FxFloatRect>(() =>
     readFloatRectPref(readNumberPref("arco.uiScale", 1.0, 0.85, 1.25))

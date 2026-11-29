@@ -9,6 +9,7 @@ import type {
   ExportSummary,
   FxProcessingEvent,
   Project,
+  ProjectEntry,
   TelemetrySnapshot,
   WorkspaceState,
 } from "../types";
@@ -23,6 +24,13 @@ export const tauriBackend: ArcoApi = {
   createProject: (directory, name) =>
     invoke<WorkspaceState>("create_project", { directory, name }),
   openProject: (directory) => invoke<WorkspaceState>("open_project", { directory }),
+  listLibraryProjects: () => invoke<ProjectEntry[]>("list_library_projects"),
+  createLibraryProject: (name) =>
+    invoke<WorkspaceState>("create_library_project", { name }),
+  renameLibraryProject: (directory, name) =>
+    invoke<ProjectEntry[]>("rename_library_project", { directory, name }),
+  deleteLibraryProject: (directory) =>
+    invoke<ProjectEntry[]>("delete_library_project", { directory }),
   updateProjectSettings: (patch) =>
     invoke<Project>("update_project_settings", { patch }),
   captureNoiseProfile: (trackId) =>
@@ -50,6 +58,10 @@ export const tauriBackend: ArcoApi = {
   exportProjectWav: (outputPath, normalize) =>
     invoke<ExportSummary>("export_project_wav", { outputPath, normalize }),
   revealInExplorer: (path) => invoke<void>("reveal_in_explorer", { path }),
+
+  requestMicrophonePermission: () => invoke<boolean>("request_microphone_permission"),
+  shareFile: (path) => invoke<void>("share_file", { path }),
+  saveToDownloads: (path) => invoke<string>("save_to_downloads", { path }),
 
   pickProjectDirectory,
   pickExportWavPath,

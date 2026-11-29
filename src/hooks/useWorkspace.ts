@@ -10,8 +10,13 @@ import type {
   AudioDeviceList,
   Project,
   TelemetrySnapshot,
+  WorkspaceState,
 } from "../types";
+import { platformCapabilities } from "../platform/capabilities";
 import type { SavingTakeState } from "./useTelemetry";
+
+const MIC_DENIED_MESSAGE =
+  "Permiso de micrófono denegado: actívalo en Ajustes › Aplicaciones › Arco › Permisos para grabar.";
 
 /** Drops keys whose value is `undefined` so a spread never erases existing fields. */
 function definedOnly<T extends object>(obj: T): Partial<T> {
@@ -144,6 +149,16 @@ export function useWorkspace({
       }
     })();
 
+    // Ask for the microphone up front on Android so the input meter works from the start.
+    if (platformCapabilities.needsMicPermission) {
+      api
+        .requestMicrophonePermission()
+        .then((granted) => {
+          if (!granted) flashStatus(MIC_DENIED_MESSAGE);
+        })
+        .catch((e) => flashStatus(`Error solicitando el micrófono: ${e}`));
+    }
+
     api
       .listDevices()
       .then(setDevices)
@@ -164,6 +179,18 @@ export function useWorkspace({
     const m = telemetryRef.current.mode;
     return m === "preDelay" || m === "countingIn" || m === "recording";
   }, [telemetryRef]);
+
+  /** Requests RECORD_AUDIO where needed (no dialog once granted); false = cannot capture. */
+  const ensureMicrophone = useCallback(async () => {
+    if (!platformCapabilities.needsMicPermission) return true;
+    try {
+      if (await api.requestMicrophonePermission()) return true;
+      flashStatus(MIC_DENIED_MESSAGE);
+    } catch (e) {
+      flashStatus(`Error solicitando el micrófono: ${e}`);
+    }
+    return false;
+  }, [flashStatus]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -301,6 +328,7 @@ export function useWorkspace({
   const captureNoiseProfile = useCallback(
     async (trackId?: string | null) => {
       if (isRecordingActive()) return;
+      if (!(await ensureMicrophone())) return;
       flashStatus("Escuchando silencio (2 s)...");
       try {
         const updated = await api.captureNoiseProfile(trackId ?? null);
@@ -323,7 +351,7 @@ export function useWorkspace({
         }
       }
     },
-    [isRecordingActive, flashStatus]
+    [isRecordingActive, flashStatus, ensureMicrophone]
   );
 
   const cancelNoiseCapture = useCallback(() => {
@@ -388,13 +416,14 @@ export function useWorkspace({
       setSelectedTrackId(target);
       onBeforeRecordStartRef.current();
       lastLiveRecRef.current = null;
+      if (!(await ensureMicrophone())) return;
       try {
         await api.startRecord(target);
       } catch (e) {
         flashStatus(`No se pudo iniciar la grabación: ${e}`);
       }
     },
-    [isRecordingActive, lastLiveRecRef, telemetryRef, flashStatus]
+    [isRecordingActive, lastLiveRecRef, telemetryRef, flashStatus, ensureMicrophone]
   );
 
   const discardRecord = useCallback(async () => {
@@ -503,39 +532,52 @@ export function useWorkspace({
     [flashStatus]
   );
 
-  const openProject = useCallback(async () => {
-    const chosen = await api.pickProjectDirectory("Abrir proyecto");
-    if (typeof chosen === "string") {
+  /** Swaps the workspace to the project returned by an open/create command. */
+  const switchWorkspace = useCallback(
+    async (load: () => Promise<WorkspaceState>, verb: "abierto" | "creado") => {
       try {
-        const ws = await api.openProject(chosen);
+        const ws = await load();
         setProjectDir(ws.projectDir);
         setProject(ws.project);
         setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
         onProjectResetRef.current();
-        flashStatus(`Proyecto abierto: ${ws.project.name}`);
+        flashStatus(`Proyecto ${verb}: ${ws.project.name}`);
+        return true;
       } catch (e) {
-        flashStatus(`Error abriendo proyecto: ${e}`);
+        flashStatus(
+          `Error ${verb === "abierto" ? "abriendo" : "creando"} proyecto: ${e}`
+        );
+        return false;
       }
+    },
+    [flashStatus]
+  );
+
+  const openProject = useCallback(async () => {
+    const chosen = await api.pickProjectDirectory("Abrir proyecto");
+    if (typeof chosen === "string") {
+      await switchWorkspace(() => api.openProject(chosen), "abierto");
     }
-  }, [flashStatus]);
+  }, [switchWorkspace]);
 
   const newProject = useCallback(async () => {
     const chosen = await api.pickProjectDirectory("Carpeta del nuevo proyecto");
     if (typeof chosen === "string") {
       const folderName =
         chosen.split(/[\\/]/).filter(Boolean).pop() ?? "Nuevo proyecto";
-      try {
-        const ws = await api.createProject(chosen, folderName);
-        setProjectDir(ws.projectDir);
-        setProject(ws.project);
-        setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
-        onProjectResetRef.current();
-        flashStatus(`Proyecto creado: ${ws.project.name}`);
-      } catch (e) {
-        flashStatus(`Error creando proyecto: ${e}`);
-      }
+      await switchWorkspace(() => api.createProject(chosen, folderName), "creado");
     }
-  }, [flashStatus]);
+  }, [switchWorkspace]);
+
+  const openLibraryProject = useCallback(
+    (directory: string) => switchWorkspace(() => api.openProject(directory), "abierto"),
+    [switchWorkspace]
+  );
+
+  const createLibraryProject = useCallback(
+    (name: string) => switchWorkspace(() => api.createLibraryProject(name), "creado"),
+    [switchWorkspace]
+  );
 
   return {
     projectDir,
@@ -570,5 +612,7 @@ export function useWorkspace({
     changeAudioConfig,
     openProject,
     newProject,
+    openLibraryProject,
+    createLibraryProject,
   };
 }

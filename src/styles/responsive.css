@@ -1,0 +1,425 @@
+/* =========================================================
+   Touch & responsive layout (Android, tablets, narrow windows)
+   - pointer: coarse ........ touch targets >= 44x44 px, gesture-friendly controls
+   - <= 899px or short touch screens (phone landscape)
+                              transport moves to a bottom thumb bar
+   - <= 640px ............... phone portrait: compact track headers (JS: COMPACT_QUERY
+                              in App.tsx) and a two-row transport bar
+   Desktop (>= 900px, fine pointer) is untouched.
+   ========================================================= */
+
+/* --- Safe areas (index.html sets viewport-fit=cover; Android draws edge-to-edge) --- */
+.app-shell {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+@supports (height: 100dvh) {
+  .app-shell {
+    height: calc(100dvh / var(--ui-scale));
+  }
+}
+
+.statusbar {
+  height: calc(28px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* --- Gestures: one finger scrolls the arrangement, two fingers pinch-zoom it (JS),
+       ruler drag scrubs the playhead, knobs/handles never start a page scroll --- */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+button,
+select,
+input {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.arrangement-scroll {
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
+}
+
+.timeline-ruler-canvas,
+.pan-knob-wrap,
+.header-col-resizer,
+.fx-dock-resizer,
+.fx-inspector-header.draggable,
+.fx-float-edge-x,
+.fx-float-edge-y,
+.fx-float-corner {
+  touch-action: none;
+}
+
+/* --- FX bottom sheet (mobile / narrow) --- */
+.fx-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 64;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.fx-inspector.sheet {
+  max-width: 720px;
+  margin: 0 auto;
+  max-height: min(80vh, 680px);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.fx-inspector.sheet .fx-inspector-header {
+  position: relative;
+  height: 52px;
+  padding-top: 8px;
+}
+
+.fx-inspector.sheet .fx-inspector-header::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 4px;
+  margin-left: -20px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* One module per tab: use the full sheet width (overrides the 2-column container query). */
+.fx-inspector.sheet .fx-cards-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.fx-sheet-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.fx-sheet-tab {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-control);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fx-sheet-tab.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+/* --- Track options bottom sheet (compact headers; rendered in a portal) --- */
+.track-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.popover-panel.track-sheet {
+  position: relative;
+  top: auto;
+  right: auto;
+  width: 100%;
+  max-width: 560px;
+  max-height: 80vh;
+  overflow-y: auto;
+  border-radius: 14px 14px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.track-sheet-mixer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.track-sheet-mixer .popover-title {
+  padding: 0;
+}
+
+/* Compact (phone portrait) track header: name + "⋯" on top, Rec/Mute/Solo/FX below */
+.layout-compact .track-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.layout-compact .track-chip-row .track-chip {
+  flex: 1;
+}
+
+.layout-compact .track-chip-row .track-fx-split {
+  flex: 1.3;
+  margin-left: 0;
+}
+
+/* --- Touch targets >= 44x44 px on any touch screen (phones and tablets) --- */
+@media (pointer: coarse) {
+  .control-bar {
+    height: auto;
+    min-height: 58px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .seg-btn,
+  .standalone-btn,
+  .icon-btn {
+    height: 44px;
+    min-width: 44px;
+  }
+
+  .fx-trigger-btn {
+    height: 44px;
+    min-width: 52px;
+    justify-content: center;
+  }
+
+  .audio-pill {
+    height: 48px;
+  }
+
+  .audio-config-btn {
+    height: 40px;
+    min-width: 44px;
+  }
+
+  .studio-lcd {
+    height: 44px;
+  }
+
+  .track-row {
+    min-height: 148px;
+  }
+
+  .layout-compact .track-row {
+    min-height: 104px;
+  }
+
+  .track-chip,
+  .track-fx-power,
+  .track-fx-label {
+    min-width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    font-size: 13px;
+  }
+
+  .track-fx-split {
+    height: 44px;
+  }
+
+  .take-pill-select,
+  .popover-select,
+  .popover-action-btn,
+  .switch-pill,
+  .tap-btn,
+  .preview-click-btn,
+  .btn-secondary,
+  .btn-primary,
+  .btn-accent {
+    min-height: 44px;
+  }
+
+  .switch-pill,
+  .tap-btn {
+    min-width: 56px;
+  }
+
+  .num-stepper {
+    height: 44px;
+  }
+
+  .step-btn {
+    width: 44px;
+    font-size: 18px;
+  }
+
+  .stepper-input {
+    min-width: 48px;
+    font-size: 14px;
+  }
+
+  .studio-fader {
+    height: 44px;
+  }
+
+  .studio-fader::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+  }
+
+  .studio-fader::-webkit-slider-thumb {
+    width: 24px;
+    height: 24px;
+    margin-top: -10px;
+  }
+
+  .pan-knob-wrap {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .timeline-header-row {
+    height: 36px;
+  }
+
+  .add-track-row {
+    height: 52px;
+  }
+
+  .statusbar {
+    height: calc(44px + env(safe-area-inset-bottom));
+  }
+
+  .view-mini-btn,
+  .view-readout-btn {
+    min-width: 44px;
+    height: 40px;
+  }
+
+  .project-title-input {
+    font-size: 15px;
+    padding: 8px;
+  }
+
+  /* The edge-to-edge Android WebView does not shrink for the on-screen keyboard, so
+     dialogs sit near the top where text fields stay visible above it. */
+  .modal-backdrop {
+    align-items: flex-start;
+    padding-top: calc(env(safe-area-inset-top) + 24px);
+  }
+
+  .modal-card {
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+  }
+}
+
+/* --- Bottom thumb transport: tablet portrait, phones, narrow windows --- */
+@media (max-width: 899px), (pointer: coarse) and (max-height: 520px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "left right"
+      "body body"
+      "status status"
+      "transport transport";
+  }
+
+  /* The header's three zones become grid items of the shell. */
+  .control-bar {
+    display: contents;
+  }
+
+  .cb-left,
+  .cb-right,
+  .cb-center {
+    position: relative;
+    z-index: 30;
+    background: linear-gradient(180deg, var(--bg-chrome) 0%, var(--bg-chrome-bottom) 100%);
+  }
+
+  .cb-left,
+  .cb-right {
+    min-height: 56px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border-seam);
+  }
+
+  .cb-left {
+    grid-area: left;
+    padding-right: 4px;
+  }
+
+  .cb-right {
+    grid-area: right;
+    padding-left: 4px;
+  }
+
+  .cb-project-group {
+    flex: 1;
+    max-width: none;
+  }
+
+  .workspace-body {
+    grid-area: body;
+  }
+
+  .statusbar {
+    grid-area: status;
+    height: auto;
+    min-height: 32px;
+    padding-bottom: 0;
+  }
+
+  .cb-center {
+    grid-area: transport;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 10px;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border-seam);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Popovers of the bottom bar open upwards. */
+  .cb-center .popover-panel {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
+}
+
+/* --- Phone portrait: two-row transport (big buttons at the very bottom) --- */
+@media (max-width: 640px) {
+  .cb-center .transport-group {
+    order: 2;
+    flex: 1 1 100%;
+  }
+
+  .cb-center .transport-group .seg-btn {
+    flex: 1;
+    height: 52px;
+  }
+
+  .cb-center .studio-lcd {
+    flex: 1;
+    justify-content: center;
+  }
+
+  /* Time signature lives in the metronome popover; keep the LCD readable. */
+  .studio-lcd .lcd-meta:not(.lcd-bpm-wheel),
+  .studio-lcd .lcd-bpm-wheel + .lcd-divider {
+    display: none;
+  }
+
+  .audio-config-btn span,
+  .fx-trigger-btn span {
+    display: none;
+  }
+
+  .mini-vu-bar {
+    width: 40px;
+  }
+
+  .status-path {
+    font-size: 10.5px;
+  }
+}

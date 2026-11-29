@@ -141,7 +141,10 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
           draggingRef.current = false;
         }
       }}
-      title="Haz clic o arrastra para mover el cabezal"
+      onPointerCancel={() => {
+        draggingRef.current = false;
+      }}
+      title="Toca o arrastra para mover el cabezal"
     />
   );
 };
