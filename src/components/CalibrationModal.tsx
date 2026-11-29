@@ -34,7 +34,14 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={() => !running && onClose()}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        data-testid="calibration-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Calibración de latencia"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-title">
             <Activity size={16} />
@@ -44,6 +51,7 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
             className="icon-btn"
             onClick={onClose}
             disabled={running}
+            aria-label="Cerrar"
             title="Cerrar"
           >
             <X size={16} />
@@ -84,12 +92,18 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
           <button className="btn-secondary" onClick={onClose} disabled={running}>
             Cancelar
           </button>
-          <button className="btn-primary" onClick={handleRun} disabled={running}>
+          <button
+            className="btn-primary"
+            data-testid="calibration-run-btn"
+            onClick={handleRun}
+            disabled={running}
+          >
             {running ? "Midiendo..." : "Iniciar medición"}
           </button>
           {result && (
             <button
               className="btn-accent"
+              data-testid="calibration-apply-btn"
               onClick={() => {
                 onApply(result.latencyMs);
                 onClose();

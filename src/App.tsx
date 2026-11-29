@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   ChevronDown,
@@ -30,6 +29,7 @@ import {
   type TrackFxPatch,
   type TrackPatch,
 } from "./api";
+import { getInitialScenarioFxUi } from "./mockBackend";
 import { CalibrationModal } from "./components/CalibrationModal";
 import { ExportModal } from "./components/ExportModal";
 import {
@@ -228,10 +228,14 @@ export default function App() {
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
-  const [fxTarget, setFxTarget] = useState<FxTarget>(null);
+  const [fxTarget, setFxTarget] = useState<FxTarget>(
+    () => getInitialScenarioFxUi().target
+  );
   const lastFxTargetRef = useRef<"global" | string>("global");
 
-  const [fxPanelMode, setFxPanelMode] = useState<FxPanelMode>(readModePref);
+  const [fxPanelMode, setFxPanelMode] = useState<FxPanelMode>(
+    () => getInitialScenarioFxUi().mode ?? readModePref()
+  );
   const [fxDockWidth, setFxDockWidth] = useState<number>(() =>
     readNumberPref("arco.fxDockWidth", 336, 280, 560)
   );
@@ -1077,11 +1081,7 @@ export default function App() {
   };
 
   const handleOpenProject = async () => {
-    const chosen = await open({
-      directory: true,
-      multiple: false,
-      title: "Abrir proyecto",
-    });
+    const chosen = await api.pickProjectDirectory("Abrir proyecto");
     if (typeof chosen === "string") {
       try {
         const ws = await api.openProject(chosen);
@@ -1097,11 +1097,7 @@ export default function App() {
   };
 
   const handleNewProject = async () => {
-    const chosen = await open({
-      directory: true,
-      multiple: false,
-      title: "Carpeta del nuevo proyecto",
-    });
+    const chosen = await api.pickProjectDirectory("Carpeta del nuevo proyecto");
     if (typeof chosen === "string") {
       const folderName =
         chosen.split(/[\\/]/).filter(Boolean).pop() ?? "Nuevo proyecto";
@@ -1163,6 +1159,7 @@ export default function App() {
           <div className="cb-project-group">
             <input
               className="project-title-input"
+              data-testid="project-name-input"
               value={project.name}
               onChange={(e) => handleUpdateProject({ name: e.target.value })}
               aria-label="Nombre del proyecto"
@@ -1173,27 +1170,33 @@ export default function App() {
           <div className="segmented-group">
             <button
               className="seg-btn"
+              data-testid="btn-new-project"
               onClick={handleNewProject}
               disabled={isRecordingSession}
+              aria-label="Nuevo proyecto"
               title="Nuevo proyecto"
             >
               <FolderPlus size={14} />
             </button>
             <button
               className="seg-btn"
+              data-testid="btn-open-project"
               onClick={handleOpenProject}
               disabled={isRecordingSession}
+              aria-label="Abrir proyecto"
               title="Abrir proyecto"
             >
               <FolderOpen size={14} />
             </button>
             <button
               className="seg-btn"
+              data-testid="btn-export"
               onClick={() => {
                 closePopovers();
                 setShowExport(true);
               }}
               disabled={isRecordingSession}
+              aria-label="Exportar mezcla WAV"
               title="Exportar mezcla WAV"
             >
               <Download size={14} />
@@ -1203,17 +1206,20 @@ export default function App() {
 
         {/* Center: Transport + Studio LCD + Metronome */}
         <div className="cb-center">
-          <div className="segmented-group transport-group">
+          <div className="segmented-group transport-group" role="group" aria-label="Transporte">
             <button
               className="seg-btn"
+              data-testid="transport-rewind"
               onClick={() => api.seek(0)}
               disabled={isRecordingSession}
+              aria-label="Volver al inicio"
               title="Volver al inicio (Enter / 0)"
             >
               <SkipBack size={15} />
             </button>
             <button
               className="seg-btn"
+              data-testid="transport-stop"
               onClick={() => {
                 if (isRecordingSession) {
                   void handleStartOrStopRecord();
@@ -1221,21 +1227,28 @@ export default function App() {
                   void api.stop();
                 }
               }}
+              aria-label="Parar"
               title="Parar"
             >
               <Square size={13} fill="currentColor" />
             </button>
             <button
               className={`seg-btn play-seg ${isPlaying ? "active" : ""}`}
+              data-testid="transport-play"
               onClick={handleTogglePlay}
+              aria-label="Reproducir"
+              aria-pressed={isPlaying}
               title="Reproducir / Parar (Espacio)"
             >
               <Play size={14} fill="currentColor" />
             </button>
             <button
               className={`seg-btn rec-seg ${isRecordingSession ? "active" : ""}`}
+              data-testid="transport-record"
               onClick={() => handleStartOrStopRecord()}
               disabled={Boolean(savingTake)}
+              aria-label="Grabar"
+              aria-pressed={isRecordingSession}
               title="Grabar (R)"
             >
               <Circle size={13} fill="currentColor" />
@@ -1246,6 +1259,7 @@ export default function App() {
             className={`studio-lcd ${isRecordingSession ? "lcd-rec" : ""} ${
               isMetronomePreviewing ? "lcd-preview" : ""
             }`}
+            data-testid="studio-lcd"
             onClick={() => {
               if (openPopover === "metronome") {
                 closePopovers();
@@ -1256,7 +1270,7 @@ export default function App() {
             title="Tempo, compás y metrónomo"
           >
             <div className="lcd-col lcd-primary">
-              <div className="lcd-val-bar">
+              <div className="lcd-val-bar" data-testid="lcd-bar-beat">
                 <span>
                   {telemetry.bar < 0
                     ? `-${Math.abs(telemetry.bar)}`
@@ -1265,7 +1279,9 @@ export default function App() {
                 <span className="lcd-dot">.</span>
                 <span className="lcd-beat">{telemetry.beat}</span>
               </div>
-              <div className="lcd-sub">{formatTime(telemetry.playheadSecs)}</div>
+              <div className="lcd-sub" data-testid="lcd-time">
+                {formatTime(telemetry.playheadSecs)}
+              </div>
             </div>
 
             <div className="lcd-divider" />
@@ -1275,7 +1291,9 @@ export default function App() {
               ref={lcdBpmRef}
               title="Tempo (usa la rueda del ratón para subir/bajar BPM)"
             >
-              <div className="lcd-val-small">{Math.round(project.bpm)}</div>
+              <div className="lcd-val-small" data-testid="lcd-bpm">
+                {Math.round(project.bpm)}
+              </div>
               <div className="lcd-sub">BPM</div>
             </div>
 
@@ -1308,11 +1326,14 @@ export default function App() {
                 className={`seg-btn metro-seg ${
                   project.metronomeEnabled || isMetronomePreviewing ? "active" : ""
                 }`}
+                data-testid="metronome-toggle"
                 onClick={() =>
                   handleUpdateProject({
                     metronomeEnabled: !project.metronomeEnabled,
                   })
                 }
+                aria-label="Metrónomo"
+                aria-pressed={project.metronomeEnabled}
                 title="Metrónomo (K)"
               >
                 <MetronomeIcon size={15} />
@@ -1321,6 +1342,7 @@ export default function App() {
                 className={`seg-btn metro-caret ${
                   openPopover === "metronome" ? "open" : ""
                 }`}
+                data-testid="metronome-menu-btn"
                 onClick={() => {
                   if (openPopover === "metronome") {
                     closePopovers();
@@ -1328,6 +1350,8 @@ export default function App() {
                     setOpenPopover("metronome");
                   }
                 }}
+                aria-label="Ajustes de metrónomo y tempo"
+                aria-expanded={openPopover === "metronome"}
                 title="Ajustes de metrónomo y tempo"
               >
                 <ChevronDown size={13} />
@@ -1335,7 +1359,7 @@ export default function App() {
             </div>
 
             {openPopover === "metronome" && (
-              <div className="popover-panel metro-popover">
+              <div className="popover-panel metro-popover" data-testid="metronome-popover">
                 <div className="popover-title-row">
                   <span>Metrónomo</span>
                   <button
@@ -1496,6 +1520,9 @@ export default function App() {
             className={`fx-trigger-btn ${topFxClass} ${
               fxTarget === "global" ? "open" : ""
             }`}
+            data-testid="global-fx-btn"
+            aria-label="FX globales"
+            aria-pressed={fxTarget === "global"}
             onClick={() => {
               if (fxTarget === "global") {
                 setFxTarget(null);
@@ -1545,6 +1572,9 @@ export default function App() {
                 className={`audio-config-btn ${
                   openPopover === "audio" ? "open" : ""
                 }`}
+                data-testid="audio-config-btn"
+                aria-label="Ajustes de audio"
+                aria-expanded={openPopover === "audio"}
                 onClick={() => {
                   if (openPopover === "audio") {
                     setOpenPopover(null);
@@ -1561,7 +1591,7 @@ export default function App() {
             </div>
 
             {openPopover === "audio" && (
-              <div className="popover-panel audio-popover">
+              <div className="popover-panel audio-popover" data-testid="audio-popover">
                 <div className="popover-title-row">
                   <span>Audio</span>
                   <button
@@ -1698,6 +1728,8 @@ export default function App() {
 
           <button
             className="seg-btn standalone-btn"
+            data-testid="shortcuts-btn"
+            aria-label="Atajos de teclado"
             onClick={() => setShowShortcuts(true)}
             title="Atajos de teclado (?)"
           >
@@ -1725,7 +1757,7 @@ export default function App() {
             >
               <div className="timeline-header-row">
                 <div className="tracks-sidebar-head">
-                  <span className="sidebar-count">
+                  <span className="sidebar-count" data-testid="track-count">
                     {project.tracks.length}{" "}
                     {project.tracks.length === 1 ? "pista" : "pistas"}
                   </span>
@@ -1807,6 +1839,7 @@ export default function App() {
                 <div className="add-track-row">
                   <button
                     className="add-track-dock-btn"
+                    data-testid="add-track-btn"
                     onClick={handleAddTrack}
                     disabled={isRecordingSession}
                     title="Añadir pista (N)"
@@ -1825,7 +1858,12 @@ export default function App() {
 
           {/* Non-shifting Floating Recording HUD */}
           {isRecordingSession && (
-            <div className={`rec-hud mode-${telemetry.mode}`}>
+            <div
+              className={`rec-hud mode-${telemetry.mode}`}
+              data-testid="rec-hud"
+              role="status"
+              aria-live="polite"
+            >
               <div className="rec-hud-status">
                 {telemetry.mode === "preDelay" && (
                   <>
@@ -1858,12 +1896,17 @@ export default function App() {
               <div className="rec-hud-actions">
                 <button
                   className="btn-save-take"
+                  data-testid="rec-hud-save"
                   onClick={() => handleStartOrStopRecord()}
                 >
                   <Square size={11} fill="currentColor" />
                   <span>Guardar</span>
                 </button>
-                <button className="btn-discard-take" onClick={handleDiscardRecord}>
+                <button
+                  className="btn-discard-take"
+                  data-testid="rec-hud-discard"
+                  onClick={handleDiscardRecord}
+                >
                   <Trash2 size={12} />
                   <span>Descartar</span>
                 </button>
@@ -1912,7 +1955,7 @@ export default function App() {
       </div>
 
       {/* Bottom Status Bar with Compact Studio Zoom & Scale Strip */}
-      <footer className="statusbar">
+      <footer className="statusbar" data-testid="status-bar">
         <div className="status-left" title={projectDir}>
           {statusMessage ? (
             <span className="status-toast">{statusMessage}</span>

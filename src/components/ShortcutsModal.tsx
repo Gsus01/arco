@@ -44,13 +44,20 @@ const SHORTCUT_GROUPS = [
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card shortcuts-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card shortcuts-card"
+        data-testid="shortcuts-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Atajos de teclado"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-title">
             <Keyboard size={16} />
             <span>Atajos de teclado</span>
           </div>
-          <button className="icon-btn" onClick={onClose} title="Cerrar">
+          <button className="icon-btn" onClick={onClose} aria-label="Cerrar" title="Cerrar">
             <X size={16} />
           </button>
         </div>
