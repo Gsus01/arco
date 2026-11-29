@@ -237,6 +237,7 @@ export default function App() {
         isMetronomePreviewing={isMetronomePreviewing}
         savingTake={Boolean(ws.savingTake)}
         processingDenoise={processingDenoise}
+        isStartingPlayback={ws.isStartingPlayback}
         openPopover={openPopover}
         setOpenPopover={setOpenPopover}
         closePopovers={closePopovers}
@@ -338,6 +339,7 @@ export default function App() {
       <StatusBar
         projectDir={ws.projectDir}
         statusMessage={ws.statusMessage}
+        processingDenoise={processingDenoise}
         timelineZoom={viewport.timelineZoom}
         trackHeight={trackHeight}
         uiScale={prefs.uiScale}

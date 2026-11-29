@@ -106,6 +106,7 @@ pub(crate) struct OutputRenderer {
     cached_selected_id: Option<String>,
     cached_selected_idx: Option<usize>,
     dsp: MixChain,
+    was_rendering_audio: bool,
     frac_accum: f64,
     last_l: f32,
     last_r: f32,
@@ -123,6 +124,7 @@ impl OutputRenderer {
             cached_selected_id: None,
             cached_selected_idx: None,
             dsp: MixChain::new(PROJECT_SAMPLE_RATE),
+            was_rendering_audio: false,
             frac_accum: 0.0,
             last_l: 0.0,
             last_r: 0.0,
@@ -140,6 +142,7 @@ impl OutputRenderer {
             cached_selected_id,
             cached_selected_idx,
             dsp,
+            was_rendering_audio,
             frac_accum,
             last_l,
             last_r,
@@ -148,20 +151,33 @@ impl OutputRenderer {
         let out_ch = *out_ch;
         let step_ratio = *step_ratio;
 
-        if shared.reverb_reset.swap(false, Ordering::AcqRel) {
+        let reset = shared.reverb_reset.swap(false, Ordering::AcqRel);
+        if reset {
             dsp.reset();
         }
 
         let mut sel_dirty = false;
+        let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
+        let rendering_audio = matches!(mode, TransportMode::Playing | TransportMode::Recording);
         let v = shared.tracks_version.load(Ordering::Acquire);
         if v != *cached_version
             && let Ok(guard) = shared.tracks.try_lock()
         {
-            *cached_tracks = Arc::clone(&guard);
+            let tracks = Arc::clone(&guard);
+            drop(guard);
+            dsp.sync_tracks(&tracks);
+            if *was_rendering_audio && rendering_audio && !reset {
+                dsp.fade_in_denoised(
+                    cached_tracks,
+                    &tracks,
+                    shared.playhead.load(Ordering::Acquire),
+                );
+            }
+            *cached_tracks = tracks;
             *cached_version = v;
-            dsp.sync_tracks(cached_tracks);
             sel_dirty = true;
         }
+        *was_rendering_audio = rendering_audio;
         let sv = shared.selected_track_version.load(Ordering::Acquire);
         if sv != *cached_sel_version
             && let Ok(guard) = shared.selected_track_id.try_lock()
@@ -176,7 +192,6 @@ impl OutputRenderer {
                 .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
         }
 
-        let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
         if mode == TransportMode::Stopped {
             data.fill(to_sample(0.0));
             shared.output_peak_l_bits.store(0, Ordering::Relaxed);
@@ -368,7 +383,40 @@ mod tests {
             eq: EqSettings::default(),
             compressor: CompressorSettings::default(),
             samples: Arc::new(vec![0.5; len]),
+            denoise_source: None,
         }
+    }
+
+    #[test]
+    fn renderer_fades_from_raw_to_denoised_without_resetting_playhead() {
+        let shared = Arc::new(EngineShared::new());
+        let raw = tone_track("a", 48_000);
+        *shared.tracks.lock().unwrap() = Arc::new(vec![raw.clone()]);
+        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.metronome_enabled.store(false, Ordering::Relaxed);
+        shared
+            .mode
+            .store(TransportMode::Playing as u8, Ordering::Release);
+
+        let mut renderer = OutputRenderer::new(Arc::clone(&shared), 1, PROJECT_SAMPLE_RATE);
+        let mut output = vec![0.0; PROJECT_SAMPLE_RATE as usize / 100 + 1];
+        renderer.render(&mut output, |sample| sample);
+        let raw_level = output[0];
+        let frames = output.len() as i64;
+
+        let clean = LoadedTrack {
+            samples: Arc::new(vec![0.0; raw.samples.len()]),
+            denoise_source: Some(Arc::clone(&raw.samples)),
+            ..raw
+        };
+        *shared.tracks.lock().unwrap() = Arc::new(vec![clean]);
+        shared.tracks_version.fetch_add(1, Ordering::Release);
+        renderer.render(&mut output, |sample| sample);
+
+        assert_eq!(output[0], raw_level);
+        assert_eq!(output[output.len() / 2], raw_level * 0.5);
+        assert_eq!(output[output.len() - 1], 0.0);
+        assert_eq!(shared.playhead.load(Ordering::Acquire), frames * 2);
     }
 
     #[test]

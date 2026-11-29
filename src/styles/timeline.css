@@ -275,6 +275,19 @@
   font-weight: 500;
 }
 
+.status-processing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e4e4e7;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.status-processing:empty {
+  position: absolute;
+}
+
 .status-view-strip {
   display: flex;
   align-items: center;

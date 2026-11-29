@@ -46,6 +46,8 @@ pub struct MixTrack {
     pub eq: EqSettings,
     pub compressor: CompressorSettings,
     pub samples: Arc<Vec<f32>>,
+    /// Aligned raw samples for an RT transition into the denoised buffer.
+    pub denoise_source: Option<Arc<Vec<f32>>>,
 }
 
 impl MixTrack {
@@ -60,6 +62,7 @@ struct TrackDspState {
     reverb: StereoReverb,
     eq: ThreeBandEq,
     comp: SoftCompressor,
+    denoise_fade_start: Option<i64>,
 }
 
 /// Unified multi-track + master DSP chain.
@@ -96,6 +99,7 @@ impl MixChain {
             d.reverb.clear();
             d.eq.reset();
             d.comp.reset();
+            d.denoise_fade_start = None;
         }
         self.master_eq_l.reset();
         self.master_eq_r.reset();
@@ -127,10 +131,30 @@ impl MixChain {
                     reverb: StereoReverb::new(sr),
                     eq: ThreeBandEq::new(sr),
                     comp: SoftCompressor::new(sr),
+                    denoise_fade_start: None,
                 });
             }
         }
         self.track_dsps = next;
+    }
+
+    pub(crate) fn fade_in_denoised(
+        &mut self,
+        previous: &[MixTrack],
+        tracks: &[MixTrack],
+        pos: i64,
+    ) {
+        for (dsp, track) in self.track_dsps.iter_mut().zip(tracks) {
+            let previous = previous.iter().find(|p| p.id == track.id);
+            if previous.is_some_and(|p| Arc::ptr_eq(&p.samples, &track.samples)) {
+                continue;
+            }
+            dsp.denoise_fade_start = track
+                .denoise_source
+                .as_ref()
+                .filter(|raw| previous.is_some_and(|p| Arc::ptr_eq(raw, &p.samples)))
+                .map(|_| pos);
+        }
     }
 
     /// Returns true when any audible track or the global bus has active reverb that needs a decay tail.
@@ -189,6 +213,26 @@ impl MixChain {
                 } else {
                     0.0
                 };
+                let mut track_dsp = self.track_dsps.get_mut(i);
+                if let Some(dsp) = &mut track_dsp
+                    && let Some(start) = dsp.denoise_fade_start
+                {
+                    // Blend the aligned source before either FX path to avoid a click at the swap.
+                    let fade_samples = i64::from(self.sample_rate / 100);
+                    let elapsed = pos - start;
+                    if (0..fade_samples).contains(&elapsed) {
+                        if let Some(raw) = tr
+                            .denoise_source
+                            .as_ref()
+                            .and_then(|raw| raw.get(idx as usize))
+                        {
+                            let mix = elapsed as f32 / fade_samples as f32;
+                            s = raw + (s - raw) * mix;
+                        }
+                    } else {
+                        dsp.denoise_fade_start = None;
+                    }
+                }
 
                 let (gl, gr) = (tr.pan_l, tr.pan_r);
 
@@ -201,7 +245,7 @@ impl MixChain {
                     }
                 } else if tr.use_custom {
                     // Independent 4-module FX chain (denoise already applied to track samples)
-                    if let Some(tr_dsp) = self.track_dsps.get_mut(i) {
+                    if let Some(tr_dsp) = track_dsp {
                         if tr.eq.enabled {
                             s = tr_dsp.eq.process(s, tr.eq);
                         }
@@ -302,6 +346,7 @@ mod tests {
             },
             compressor: CompressorSettings::default(),
             samples,
+            denoise_source: None,
         }];
         chain.sync_tracks(&tracks);
 

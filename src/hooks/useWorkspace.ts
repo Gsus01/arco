@@ -99,6 +99,8 @@ export function useWorkspace({
   });
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
+  const [isStartingPlayback, setIsStartingPlayback] = useState(false);
+  const playbackStartRef = useRef<Promise<void> | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const projectRef = useRef<Project | null>(null);
@@ -546,21 +548,35 @@ export function useWorkspace({
   }, []);
 
   const togglePlay = useCallback(async () => {
+    if (playbackStartRef.current || savingTakeRef.current) return;
     if (isRecordingActive()) {
       await startOrStopRecord();
       return;
     }
     const mode = telemetryRef.current.mode;
-    if (mode === "playing" || mode === "metronomePreview") {
-      await api.stop();
-    } else {
-      await api.play();
+    try {
+      if (mode === "playing" || mode === "metronomePreview") {
+        await api.stop();
+      } else {
+        setIsStartingPlayback(true);
+        try {
+          playbackStartRef.current = api.play();
+          await playbackStartRef.current;
+        } finally {
+          playbackStartRef.current = null;
+          setIsStartingPlayback(false);
+        }
+      }
+    } catch (e) {
+      flashStatus(`Error de reproducción: ${e}`);
     }
-  }, [isRecordingActive, startOrStopRecord, telemetryRef]);
+  }, [flashStatus, isRecordingActive, startOrStopRecord, telemetryRef]);
 
   const stopTransport = useCallback(() => {
     if (isRecordingActive()) {
       void startOrStopRecord();
+    } else if (playbackStartRef.current) {
+      void playbackStartRef.current.then(() => api.stop()).catch(() => {});
     } else {
       void api.stop();
     }
@@ -650,6 +666,7 @@ export function useWorkspace({
     selectedTrackId,
     setSelectedTrackId,
     savingTake,
+    isStartingPlayback,
     statusMessage,
     flashStatus,
     refreshDevices,

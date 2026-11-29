@@ -1,10 +1,11 @@
 import React from "react";
-import { Minus, MoveVertical, Plus, ZoomIn, ZoomOut } from "lucide-react";
+import { Loader2, Minus, MoveVertical, Plus, ZoomIn, ZoomOut } from "lucide-react";
 import { platformCapabilities } from "../platform/capabilities";
 
 interface StatusBarProps {
   projectDir: string;
   statusMessage: string | null;
+  processingDenoise: boolean;
   timelineZoom: number;
   trackHeight: number;
   uiScale: number;
@@ -20,6 +21,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
   ({
     projectDir,
     statusMessage,
+    processingDenoise,
     timelineZoom,
     trackHeight,
     uiScale,
@@ -37,6 +39,15 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
             <span className="status-toast">{statusMessage}</span>
           ) : (
             <span className="status-path">{projectDir}</span>
+          )}
+        </div>
+
+        <div className="status-processing" role="status">
+          {processingDenoise && (
+            <>
+              <Loader2 size={13} className="spin" aria-hidden="true" />
+              Procesando reducción de ruido…
+            </>
           )}
         </div>
 

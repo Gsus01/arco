@@ -564,9 +564,12 @@ export function createMockBackend(
     for (const cb of telemetryListeners) cb(snap);
   };
 
+  let fxProcessingGeneration = 0;
   const emitFxBusyBriefly = () => {
+    const generation = ++fxProcessingGeneration;
     for (const cb of fxListeners) cb({ busy: true });
     scheduleTimeout(() => {
+      if (generation !== fxProcessingGeneration) return;
       for (const cb of fxListeners) cb({ busy: false });
     }, 90);
   };
@@ -1033,6 +1036,10 @@ export function createMockBackend(
             createdAt: Math.floor(Date.now() / 1000),
           });
           track.activeTakeId = takeId;
+          const denoiseEnabled = track.fx.useCustom
+            ? track.fx.denoise.enabled
+            : !project.fxBypass && project.denoise.enabled;
+          if (!track.fx.bypass && denoiseEnabled) emitFxBusyBriefly();
         }
       }
       emitTelemetry();

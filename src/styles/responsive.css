@@ -389,6 +389,22 @@ input {
 
 /* --- Phone portrait: two-row transport (big buttons at the very bottom) --- */
 @media (max-width: 640px) {
+  .statusbar:has(.status-processing:not(:empty)) {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .statusbar:has(.status-processing:not(:empty)) .status-left {
+    flex: 1;
+  }
+
+  .status-processing:not(:empty) {
+    flex-basis: 100%;
+    order: 1;
+    min-height: 24px;
+  }
+
   .cb-center .transport-group {
     order: 2;
     flex: 1 1 100%;

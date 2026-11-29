@@ -185,6 +185,7 @@ pub fn track_to_mix_track(
         eq: track.fx.eq,
         compressor: track.fx.compressor,
         samples,
+        denoise_source: None,
     }
 }
 

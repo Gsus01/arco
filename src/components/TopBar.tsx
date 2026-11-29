@@ -64,6 +64,7 @@ interface TopBarProps {
   isMetronomePreviewing: boolean;
   savingTake: boolean;
   processingDenoise: boolean;
+  isStartingPlayback: boolean;
   openPopover: OpenPopover;
   setOpenPopover: React.Dispatch<React.SetStateAction<OpenPopover>>;
   closePopovers: () => void;
@@ -97,6 +98,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   isMetronomePreviewing,
   savingTake,
   processingDenoise,
+  isStartingPlayback,
   openPopover,
   setOpenPopover,
   closePopovers,
@@ -308,11 +310,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`seg-btn play-seg ${isPlaying ? "active" : ""}`}
             data-testid="transport-play"
             onClick={onTogglePlay}
+            disabled={isStartingPlayback || savingTake}
+            aria-busy={isStartingPlayback}
             aria-label="Reproducir"
             aria-pressed={isPlaying}
-            title="Reproducir / Parar (Espacio)"
+            title={isStartingPlayback ? "Iniciando reproducción…" : "Reproducir / Parar (Espacio)"}
           >
-            <Play size={14} fill="currentColor" />
+            {isStartingPlayback ? (
+              <Loader2 size={14} className="spin" aria-hidden="true" />
+            ) : (
+              <Play size={14} fill="currentColor" />
+            )}
           </button>
           <button
             className={`seg-btn rec-seg ${isRecordingSession ? "active" : ""}`}

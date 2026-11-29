@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createMockBackend,
   generateMusicalPeaks,
@@ -137,6 +137,30 @@ describe("createMockBackend", () => {
 
     const captured = await backend.captureNoiseProfile(null);
     expect(captured.denoise.profileMeta?.spectrumBands).toHaveLength(48);
+  });
+
+  it("allows Play while a newly saved take is being denoised", async () => {
+    vi.useFakeTimers();
+    const backend = createMockBackend("recording");
+    try {
+      await backend.updateProjectSettings({ denoise: { enabled: true } });
+      const processing = vi.fn();
+      const telemetry = vi.fn();
+      await backend.onFxProcessing(processing);
+      await backend.onTelemetry(telemetry);
+      await backend.stopRecord(true);
+      expect(processing).toHaveBeenLastCalledWith({ busy: true });
+
+      await backend.play();
+      expect(telemetry).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "playing" }));
+      expect(processing).toHaveBeenLastCalledWith({ busy: true });
+
+      await vi.advanceTimersByTimeAsync(90);
+      expect(processing).toHaveBeenLastCalledWith({ busy: false });
+    } finally {
+      backend.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("emits export progress and respects solo filtering", async () => {

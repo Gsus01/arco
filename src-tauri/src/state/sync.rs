@@ -70,6 +70,18 @@ impl AppStateInner {
     /// Multi-track FFT denoising runs in parallel across CPU cores OUTSIDE all mutexes and emits
     /// `arco:fx-processing` so the UI shows a smooth spinner without ever stalling.
     pub fn sync_engine(&self, recording_track_id: Option<&str>, app: Option<&AppHandle>) {
+        if let Some(finish) = self.prepare_engine_sync(recording_track_id, app, false) {
+            finish(self, app);
+        }
+    }
+
+    /// Returns pending spectral work, optionally publishing raw audio first for playback.
+    pub fn prepare_engine_sync(
+        &self,
+        recording_track_id: Option<&str>,
+        app: Option<&AppHandle>,
+        publish_pending: bool,
+    ) -> Option<impl FnOnce(&Self, Option<&AppHandle>) + Send + 'static> {
         let my_gen = self.sync_generation.fetch_add(1, Ordering::AcqRel) + 1;
 
         let dir = lock_mutex_or_recover(&self.project_dir).clone();
@@ -83,20 +95,6 @@ impl AppStateInner {
             None
         };
         let effective_rec_id = recording_track_id.or(engine_rec_id.as_deref());
-
-        self.engine.update_transport_settings(
-            project.bpm,
-            project.beats_per_bar,
-            project.count_in_bars,
-            project.metronome_enabled,
-            project.metronome_volume,
-        );
-        self.engine.update_master_fx(
-            project.fx_bypass,
-            project.reverb,
-            project.master_eq,
-            project.master_compressor,
-        );
 
         let mut raw_per_track: Vec<Option<(String, Arc<Vec<f32>>)>> =
             Vec::with_capacity(project.tracks.len());
@@ -137,6 +135,7 @@ impl AppStateInner {
         // Denoised buffers the current project needs (never evicted from the cache).
         let mut wanted: HashSet<DenoiseKey> = HashSet::new();
 
+        let mut published = lock_mutex_or_recover(&self.published_sync_generation);
         {
             let dn_guard = lock_mutex_or_recover(&self.denoised_cache);
             let mut inflight = lock_mutex_or_recover(&self.denoise_inflight);
@@ -172,91 +171,128 @@ impl AppStateInner {
             }
         }
 
-        if !jobs.is_empty() || !waits.is_empty() {
-            self.emit_fx_busy(app, true);
-        }
-
-        // Compute cache misses in parallel across CPU cores outside all locks
-        if !jobs.is_empty() {
-            let job_keys: Vec<DenoiseKey> = jobs.iter().map(|j| j.1.clone()).collect();
-            let results: Vec<(usize, DenoiseKey, Arc<Vec<f32>>)> = std::thread::scope(|s| {
-                let handles: Vec<_> = jobs
-                    .into_iter()
-                    .map(|(idx, cache_key, raw_arc, eff_dn)| {
-                        s.spawn(move || {
-                            let clean =
-                                Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
-                            (idx, cache_key, clean)
-                        })
-                    })
-                    .collect();
-                handles.into_iter().filter_map(|h| h.join().ok()).collect()
-            });
-
-            let still_current = self.sync_generation.load(Ordering::Acquire) == my_gen;
-            let same_project = *lock_mutex_or_recover(&self.project_dir) == dir;
-            {
-                // Results are valid for their (take, settings) key whatever the generation,
-                // so keep them: newer syncs with the same settings wait for / reuse them.
-                let mut dn_guard = lock_mutex_or_recover(&self.denoised_cache);
-                for (idx, cache_key, clean) in results {
-                    resolved[idx] = Arc::clone(&clean);
-                    if same_project {
-                        dn_guard.insert(cache_key, clean);
-                    }
-                }
-                if still_current {
-                    let total_samples: usize = dn_guard.values().map(|v| v.len()).sum();
-                    if dn_guard.len() > DENOISE_CACHE_MAX_ENTRIES
-                        || total_samples > DENOISE_CACHE_BUDGET_SAMPLES
-                    {
-                        dn_guard.retain(|k, _| wanted.contains(k));
-                    }
-                }
-                let mut inflight = lock_mutex_or_recover(&self.denoise_inflight);
-                for k in &job_keys {
-                    inflight.remove(k);
-                }
-            }
-            self.denoise_done.notify_all();
-        }
-
-        if !waits.is_empty() {
-            {
-                let mut inflight = lock_mutex_or_recover(&self.denoise_inflight);
-                while waits.iter().any(|(_, k)| inflight.contains(k)) {
-                    inflight = self
-                        .denoise_done
-                        .wait(inflight)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                }
-            }
-            let dn_guard = lock_mutex_or_recover(&self.denoised_cache);
-            for (idx, k) in &waits {
-                if let Some(hit) = dn_guard.get(k) {
-                    resolved[*idx] = Arc::clone(hit);
-                }
-            }
-        }
-
-        if self.sync_generation.load(Ordering::Acquire) != my_gen {
-            // A newer sync owns the engine state (and the busy indicator) now.
-            return;
-        }
-
-        let busy = !lock_mutex_or_recover(&self.denoise_inflight).is_empty();
-        self.emit_fx_busy(app, busy);
-
-        let loaded = project
+        let mut tracks: Vec<_> = project
             .tracks
             .iter()
-            .zip(resolved)
-            .map(|(track, samples)| {
+            .zip(&resolved)
+            .zip(&raw_per_track)
+            .map(|((track, samples), raw)| {
                 let is_rec_target = effective_rec_id == Some(track.id.as_str());
-                track_to_mix_track(track, PROJECT_SAMPLE_RATE, samples, is_rec_target)
+                let mut loaded = track_to_mix_track(
+                    track,
+                    PROJECT_SAMPLE_RATE,
+                    Arc::clone(samples),
+                    is_rec_target,
+                );
+                if let Some((_, raw)) = raw
+                    && !Arc::ptr_eq(raw, samples)
+                {
+                    loaded.denoise_source = Some(Arc::clone(raw));
+                }
+                loaded
             })
             .collect();
+        let busy = !jobs.is_empty() || !waits.is_empty();
+        if *published < my_gen {
+            *published = my_gen;
+            self.engine.update_transport_settings(
+                project.bpm,
+                project.beats_per_bar,
+                project.count_in_bars,
+                project.metronome_enabled,
+                project.metronome_volume,
+            );
+            self.engine.update_master_fx(
+                project.fx_bypass,
+                project.reverb,
+                project.master_eq,
+                project.master_compressor,
+            );
+            if publish_pending || !busy {
+                self.engine.set_tracks(if busy {
+                    tracks.clone()
+                } else {
+                    std::mem::take(&mut tracks)
+                });
+            }
+            self.emit_fx_busy(app, busy);
+        }
+        drop(published);
 
-        self.engine.set_tracks(loaded);
+        busy.then_some(move |state: &Self, app: Option<&AppHandle>| {
+            // Compute cache misses in parallel across CPU cores outside all locks
+            if !jobs.is_empty() {
+                let job_keys: Vec<DenoiseKey> = jobs.iter().map(|j| j.1.clone()).collect();
+                let results: Vec<(usize, DenoiseKey, Arc<Vec<f32>>)> = std::thread::scope(|s| {
+                    let handles: Vec<_> = jobs
+                        .into_iter()
+                        .map(|(idx, cache_key, raw_arc, eff_dn)| {
+                            s.spawn(move || {
+                                let clean =
+                                    Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
+                                (idx, cache_key, clean)
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                });
+
+                let still_current = state.sync_generation.load(Ordering::Acquire) == my_gen;
+                let current_dir = lock_mutex_or_recover(&state.project_dir);
+                {
+                    // Results are valid for their (take, settings) key whatever the generation,
+                    // so keep them: newer syncs with the same settings wait for / reuse them.
+                    let mut dn_guard = lock_mutex_or_recover(&state.denoised_cache);
+                    for (idx, cache_key, clean) in results {
+                        resolved[idx] = Arc::clone(&clean);
+                        if *current_dir == dir {
+                            dn_guard.insert(cache_key, clean);
+                        }
+                    }
+                    if still_current {
+                        let total_samples: usize = dn_guard.values().map(|v| v.len()).sum();
+                        if dn_guard.len() > DENOISE_CACHE_MAX_ENTRIES
+                            || total_samples > DENOISE_CACHE_BUDGET_SAMPLES
+                        {
+                            dn_guard.retain(|k, _| wanted.contains(k));
+                        }
+                    }
+                    let mut inflight = lock_mutex_or_recover(&state.denoise_inflight);
+                    for k in &job_keys {
+                        inflight.remove(k);
+                    }
+                }
+                state.denoise_done.notify_all();
+            }
+
+            if !waits.is_empty() {
+                {
+                    let mut inflight = lock_mutex_or_recover(&state.denoise_inflight);
+                    while waits.iter().any(|(_, k)| inflight.contains(k)) {
+                        inflight = state
+                            .denoise_done
+                            .wait(inflight)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
+                }
+                let dn_guard = lock_mutex_or_recover(&state.denoised_cache);
+                for (idx, k) in &waits {
+                    if let Some(hit) = dn_guard.get(k) {
+                        resolved[*idx] = Arc::clone(hit);
+                    }
+                }
+            }
+
+            let published = lock_mutex_or_recover(&state.published_sync_generation);
+            if *published == my_gen {
+                for (track, samples) in tracks.iter_mut().zip(resolved) {
+                    if !Arc::ptr_eq(&track.samples, &samples) {
+                        track.denoise_source = Some(std::mem::replace(&mut track.samples, samples));
+                    }
+                }
+                state.engine.set_tracks(tracks);
+                state.emit_fx_busy(app, false);
+            }
+        })
     }
 }

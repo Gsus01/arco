@@ -485,3 +485,9 @@ kbd {
   animation: arco-spin 0.85s linear infinite;
   flex-shrink: 0;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
