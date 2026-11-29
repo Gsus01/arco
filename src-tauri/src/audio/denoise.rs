@@ -1,5 +1,5 @@
 use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
@@ -187,19 +187,47 @@ pub fn compute_noise_profile(samples: &[f32], sample_rate: u32) -> Vec<f32> {
     profile
 }
 
+/// Windowed forward FFT of the `FFT_SIZE` samples starting at `start` into `buf`.
+#[inline]
+fn forward_frame(
+    fft: &dyn Fft<f32>,
+    padded: &[f32],
+    window: &[f32],
+    start: usize,
+    buf: &mut [Complex<f32>],
+    scratch: &mut [Complex<f32>],
+) {
+    for i in 0..FFT_SIZE {
+        buf[i] = Complex::new(padded[start + i] * window[i], 0.0);
+    }
+    fft.process_with_scratch(buf, scratch);
+}
+
 /// Estimates stationary noise floor automatically from the quietest frames of a musical take
 /// (uses bottom 15% frames by RMS energy, ignoring pure digital zeros).
-fn estimate_auto_noise_profile(frame_powers: &[Vec<f32>]) -> Vec<f32> {
-    if frame_powers.is_empty() {
+///
+/// Streams over the take instead of keeping every frame's spectrum in memory: one pass to
+/// rank frames by energy, then the selected quiet frames are transformed again.
+fn estimate_auto_noise_profile(
+    fft: &dyn Fft<f32>,
+    padded: &[f32],
+    window: &[f32],
+    num_frames: usize,
+    buf: &mut [Complex<f32>],
+    scratch: &mut [Complex<f32>],
+) -> Vec<f32> {
+    if num_frames == 0 {
         return vec![0.0; NUM_BINS];
     }
 
-    let mut indexed_energy: Vec<(usize, f32)> = frame_powers
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i, p.iter().sum::<f32>()))
-        .filter(|(_, e)| *e > 1e-10)
-        .collect();
+    let mut indexed_energy: Vec<(usize, f32)> = Vec::with_capacity(num_frames);
+    for f in 0..num_frames {
+        forward_frame(fft, padded, window, f * HOP_SIZE, buf, scratch);
+        let energy = buf[..NUM_BINS].iter().map(|c| c.norm_sqr()).sum::<f32>();
+        if energy > 1e-10 {
+            indexed_energy.push((f, energy));
+        }
+    }
 
     if indexed_energy.is_empty() {
         return vec![0.0; NUM_BINS];
@@ -211,8 +239,9 @@ fn estimate_auto_noise_profile(frame_powers: &[Vec<f32>]) -> Vec<f32> {
 
     let mut profile = vec![0.0_f32; NUM_BINS];
     for &(idx, _) in &indexed_energy[..take_n] {
+        forward_frame(fft, padded, window, idx * HOP_SIZE, buf, scratch);
         for k in 0..NUM_BINS {
-            profile[k] += frame_powers[idx][k];
+            profile[k] += buf[k].norm_sqr();
         }
     }
     let inv = 1.0 / take_n as f32;
@@ -227,6 +256,9 @@ fn estimate_auto_noise_profile(frame_powers: &[Vec<f32>]) -> Vec<f32> {
 /// 2. STFT (2048 Hann, 75% overlap) + smooth oversubtracted Wiener gain against the
 ///    stationary noise profile preserves sustained violin harmonics untouched while
 ///    attenuating steady mic hiss/fan noise cleanly without underwater artifacts.
+///
+/// Frames are processed one at a time (no per-frame spectra kept in memory), so peak
+/// memory stays a few times the take size instead of ~40 bytes per sample.
 pub fn denoise_audio(
     samples: &[f32],
     sample_rate: u32,
@@ -251,6 +283,10 @@ pub fn denoise_audio(
     let mut planner = FftPlanner::<f32>::new();
     let fft_fwd = planner.plan_fft_forward(FFT_SIZE);
     let fft_inv = planner.plan_fft_inverse(FFT_SIZE);
+    let scratch_len = fft_fwd
+        .get_inplace_scratch_len()
+        .max(fft_inv.get_inplace_scratch_len());
+    let mut scratch = vec![Complex::new(0.0_f32, 0.0_f32); scratch_len];
 
     // Pad slightly at start/end so every sample is covered cleanly by 75% overlap-add
     let pad = FFT_SIZE;
@@ -258,27 +294,21 @@ pub fn denoise_audio(
     padded.resize(pad, 0.0);
     padded.extend_from_slice(&working);
     padded.resize(padded.len() + pad, 0.0);
+    drop(working);
 
     let num_frames = (padded.len() - FFT_SIZE) / HOP_SIZE + 1;
-    let mut spectra: Vec<Vec<Complex<f32>>> = Vec::with_capacity(num_frames);
-    let mut powers: Vec<Vec<f32>> = Vec::with_capacity(num_frames);
     let mut buf = vec![Complex::new(0.0_f32, 0.0_f32); FFT_SIZE];
-
-    for f in 0..num_frames {
-        let start = f * HOP_SIZE;
-        for i in 0..FFT_SIZE {
-            buf[i] = Complex::new(padded[start + i] * window[i], 0.0);
-        }
-        fft_fwd.process(&mut buf);
-        let spec: Vec<Complex<f32>> = buf[..NUM_BINS].to_vec();
-        let pow: Vec<f32> = spec.iter().map(|c| c.norm_sqr()).collect();
-        spectra.push(spec);
-        powers.push(pow);
-    }
 
     let noise_profile: Vec<f32> = match &settings.noise_profile {
         Some(p) if p.len() == NUM_BINS && p.iter().any(|&v| v > 1e-12) => p.clone(),
-        _ => estimate_auto_noise_profile(&powers),
+        _ => estimate_auto_noise_profile(
+            fft_fwd.as_ref(),
+            &padded,
+            &window,
+            num_frames,
+            &mut buf,
+            &mut scratch,
+        ),
     };
 
     // Musical parameters tuned to avoid eating violin overtones or creating watery chimes:
@@ -296,12 +326,13 @@ pub fn denoise_audio(
     let inv_fft_scale = 1.0 / FFT_SIZE as f32;
 
     for f in 0..num_frames {
-        let pow = &powers[f];
+        let start = f * HOP_SIZE;
+        forward_frame(fft_fwd.as_ref(), &padded, &window, start, &mut buf, &mut scratch);
 
         // 1. Raw oversubtracted Wiener gain per bin
         for k in 0..NUM_BINS {
             let n_pow = noise_profile[k] * alpha;
-            let p = pow[k].max(1e-12);
+            let p = buf[k].norm_sqr().max(1e-12);
             let snr_clean = (p - n_pow).max(0.0) / p;
             // Smooth square-root Wiener curve keeps harmonic tails natural
             let g = snr_clean.sqrt().clamp(floor, 1.0);
@@ -324,18 +355,18 @@ pub fn denoise_audio(
             prev_gain[k] = g;
         }
 
-        // Apply symmetric conjugate gain & inverse FFT
-        buf[0] = spectra[f][0] * smooth_gain[0];
-        buf[FFT_SIZE / 2] = spectra[f][FFT_SIZE / 2] * smooth_gain[FFT_SIZE / 2];
+        // Apply symmetric conjugate gain in place (bins 0..=N/2 are only read before the
+        // mirrored upper half N/2+1..N is written) & inverse FFT
+        buf[0] = buf[0] * smooth_gain[0];
+        buf[FFT_SIZE / 2] = buf[FFT_SIZE / 2] * smooth_gain[FFT_SIZE / 2];
         for k in 1..(FFT_SIZE / 2) {
-            let val = spectra[f][k] * smooth_gain[k];
+            let val = buf[k] * smooth_gain[k];
             buf[k] = val;
             buf[FFT_SIZE - k] = val.conj();
         }
 
-        fft_inv.process(&mut buf);
+        fft_inv.process_with_scratch(&mut buf, &mut scratch);
 
-        let start = f * HOP_SIZE;
         for i in 0..FFT_SIZE {
             let w = window[i];
             out_padded[start + i] += buf[i].re * inv_fft_scale * w;
@@ -343,8 +374,9 @@ pub fn denoise_audio(
         }
     }
 
-    let mut result = Vec::with_capacity(working.len());
-    for i in 0..working.len() {
+    let out_len = padded.len() - 2 * pad;
+    let mut result = Vec::with_capacity(out_len);
+    for i in 0..out_len {
         let idx = pad + i;
         let denom = win_norm[idx].max(1e-6);
         result.push((out_padded[idx] / denom).clamp(-1.5, 1.5));
@@ -355,6 +387,207 @@ pub fn denoise_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- Previous (fully in-memory) implementation, kept as a bit-exact reference ----
+    /// Estimates stationary noise floor automatically from the quietest frames of a musical take
+    /// (uses bottom 15% frames by RMS energy, ignoring pure digital zeros).
+    fn estimate_auto_noise_profile_ref(frame_powers: &[Vec<f32>]) -> Vec<f32> {
+        if frame_powers.is_empty() {
+            return vec![0.0; NUM_BINS];
+        }
+
+        let mut indexed_energy: Vec<(usize, f32)> = frame_powers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.iter().sum::<f32>()))
+            .filter(|(_, e)| *e > 1e-10)
+            .collect();
+
+        if indexed_energy.is_empty() {
+            return vec![0.0; NUM_BINS];
+        }
+
+        indexed_energy.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let take_n = (indexed_energy.len() as f32 * 0.15).ceil().max(3.0) as usize;
+        let take_n = take_n.min(indexed_energy.len());
+
+        let mut profile = vec![0.0_f32; NUM_BINS];
+        for &(idx, _) in &indexed_energy[..take_n] {
+            for k in 0..NUM_BINS {
+                profile[k] += frame_powers[idx][k];
+            }
+        }
+        let inv = 1.0 / take_n as f32;
+        for p in &mut profile {
+            *p *= inv;
+        }
+        profile
+    }
+
+    /// Non-destructive musical spectral denoiser designed for acoustic violin:
+    /// 1. Optional 150 Hz high-pass removes rumble/hum below violin's G3 (196 Hz).
+    /// 2. STFT (2048 Hann, 75% overlap) + smooth oversubtracted Wiener gain against the
+    ///    stationary noise profile preserves sustained violin harmonics untouched while
+    ///    attenuating steady mic hiss/fan noise cleanly without underwater artifacts.
+    pub fn denoise_audio_reference(
+        samples: &[f32],
+        sample_rate: u32,
+        settings: &DenoiseSettings,
+    ) -> Vec<f32> {
+        if !settings.enabled || samples.is_empty() {
+            return samples.to_vec();
+        }
+
+        let working = if settings.high_pass_enabled {
+            apply_high_pass(samples, sample_rate, 150.0)
+        } else {
+            samples.to_vec()
+        };
+
+        let strength = settings.strength.clamp(0.0, 1.0);
+        if strength < 0.01 || working.len() < FFT_SIZE {
+            return working;
+        }
+
+        let window = hann_window(FFT_SIZE);
+        let mut planner = FftPlanner::<f32>::new();
+        let fft_fwd = planner.plan_fft_forward(FFT_SIZE);
+        let fft_inv = planner.plan_fft_inverse(FFT_SIZE);
+
+        // Pad slightly at start/end so every sample is covered cleanly by 75% overlap-add
+        let pad = FFT_SIZE;
+        let mut padded = Vec::with_capacity(working.len() + 2 * pad);
+        padded.resize(pad, 0.0);
+        padded.extend_from_slice(&working);
+        padded.resize(padded.len() + pad, 0.0);
+
+        let num_frames = (padded.len() - FFT_SIZE) / HOP_SIZE + 1;
+        let mut spectra: Vec<Vec<Complex<f32>>> = Vec::with_capacity(num_frames);
+        let mut powers: Vec<Vec<f32>> = Vec::with_capacity(num_frames);
+        let mut buf = vec![Complex::new(0.0_f32, 0.0_f32); FFT_SIZE];
+
+        for f in 0..num_frames {
+            let start = f * HOP_SIZE;
+            for i in 0..FFT_SIZE {
+                buf[i] = Complex::new(padded[start + i] * window[i], 0.0);
+            }
+            fft_fwd.process(&mut buf);
+            let spec: Vec<Complex<f32>> = buf[..NUM_BINS].to_vec();
+            let pow: Vec<f32> = spec.iter().map(|c| c.norm_sqr()).collect();
+            spectra.push(spec);
+            powers.push(pow);
+        }
+
+        let noise_profile: Vec<f32> = match &settings.noise_profile {
+            Some(p) if p.len() == NUM_BINS && p.iter().any(|&v| v > 1e-12) => p.clone(),
+            _ => estimate_auto_noise_profile_ref(&powers),
+        };
+
+        // Musical parameters tuned to avoid eating violin overtones or creating watery chimes:
+        // - oversubtraction factor alpha: 1.0 .. 2.6
+        // - spectral floor beta: 0.35 (gentle) down to 0.07 (strong, ~-23 dB max attenuation)
+        let alpha = 0.8 + strength * 1.8;
+        let floor = (0.38 - strength * 0.31).clamp(0.06, 0.40);
+
+        let mut prev_gain = vec![1.0_f32; NUM_BINS];
+        let mut cur_gain = vec![1.0_f32; NUM_BINS];
+        let mut smooth_gain = vec![1.0_f32; NUM_BINS];
+
+        let mut out_padded = vec![0.0_f32; padded.len()];
+        let mut win_norm = vec![0.0_f32; padded.len()];
+        let inv_fft_scale = 1.0 / FFT_SIZE as f32;
+
+        for f in 0..num_frames {
+            let pow = &powers[f];
+
+            // 1. Raw oversubtracted Wiener gain per bin
+            for k in 0..NUM_BINS {
+                let n_pow = noise_profile[k] * alpha;
+                let p = pow[k].max(1e-12);
+                let snr_clean = (p - n_pow).max(0.0) / p;
+                // Smooth square-root Wiener curve keeps harmonic tails natural
+                let g = snr_clean.sqrt().clamp(floor, 1.0);
+                cur_gain[k] = g;
+            }
+
+            // 2. Mild 3-bin frequency smoothing (eliminates isolated "musical noise" pings)
+            for k in 0..NUM_BINS {
+                let left = cur_gain[k.saturating_sub(1)];
+                let mid = cur_gain[k];
+                let right = cur_gain[(k + 1).min(NUM_BINS - 1)];
+                let freq_sm = 0.2 * left + 0.6 * mid + 0.2 * right;
+
+                // 3. Asymmetric temporal smoothing:
+                // Fast attack (0.85) so violin bow transients pass immediately,
+                // smooth release (0.45) so sustained notes & decays never pump.
+                let coeff = if freq_sm > prev_gain[k] { 0.85 } else { 0.45 };
+                let g = prev_gain[k] + coeff * (freq_sm - prev_gain[k]);
+                smooth_gain[k] = g;
+                prev_gain[k] = g;
+            }
+
+            // Apply symmetric conjugate gain & inverse FFT
+            buf[0] = spectra[f][0] * smooth_gain[0];
+            buf[FFT_SIZE / 2] = spectra[f][FFT_SIZE / 2] * smooth_gain[FFT_SIZE / 2];
+            for k in 1..(FFT_SIZE / 2) {
+                let val = spectra[f][k] * smooth_gain[k];
+                buf[k] = val;
+                buf[FFT_SIZE - k] = val.conj();
+            }
+
+            fft_inv.process(&mut buf);
+
+            let start = f * HOP_SIZE;
+            for i in 0..FFT_SIZE {
+                let w = window[i];
+                out_padded[start + i] += buf[i].re * inv_fft_scale * w;
+                win_norm[start + i] += w * w;
+            }
+        }
+
+        let mut result = Vec::with_capacity(working.len());
+        for i in 0..working.len() {
+            let idx = pad + i;
+            let denom = win_norm[idx].max(1e-6);
+            result.push((out_padded[idx] / denom).clamp(-1.5, 1.5));
+        }
+        result
+    }
+
+
+    #[test]
+    fn streaming_denoiser_is_bit_identical_to_reference() {
+        let sr = 48_000_usize;
+        // ~3.2 s: quiet hiss, a loud tone burst and a decay, length not a multiple of HOP
+        let mut signal = lcg_noise(sr * 3 + 1234, 0.015);
+        for i in sr..(sr * 2) {
+            let t = (i - sr) as f32 / sr as f32;
+            signal[i] += 0.3 * (2.0 * PI * 523.25 * t).sin() + 0.1 * (2.0 * PI * 1046.5 * t).sin();
+        }
+        let profile = compute_noise_profile(&lcg_noise(sr, 0.015), sr as u32);
+
+        for (hp, prof, strength) in [
+            (true, None, 0.55_f32),
+            (false, None, 0.9),
+            (true, Some(profile.clone()), 0.75),
+            (false, Some(profile.clone()), 0.3),
+        ] {
+            let settings = DenoiseSettings {
+                enabled: true,
+                strength,
+                high_pass_enabled: hp,
+                noise_profile: prof,
+                profile_meta: None,
+            };
+            let new = denoise_audio(&signal, sr as u32, &settings);
+            let old = denoise_audio_reference(&signal, sr as u32, &settings);
+            assert_eq!(new.len(), old.len());
+            assert!(
+                new.iter().zip(old.iter()).all(|(a, b)| a.to_bits() == b.to_bits()),
+                "streaming denoise diverged (hp={hp}, strength={strength})"
+            );
+        }
+    }
 
     fn lcg_noise(len: usize, amp: f32) -> Vec<f32> {
         let mut seed = 987654321_u32;
