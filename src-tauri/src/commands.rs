@@ -144,11 +144,12 @@ impl AppStateInner {
             .disk_writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((last_dir, last_seq)) = last.as_ref() {
-            if last_dir.as_path() == dir && seq <= *last_seq {
-                // A newer snapshot of this project is already on disk.
-                return Ok(());
-            }
+        if let Some((last_dir, last_seq)) = last.as_ref()
+            && last_dir.as_path() == dir
+            && seq <= *last_seq
+        {
+            // A newer snapshot of this project is already on disk.
+            return Ok(());
         }
         save_project(dir, p)?;
         *last = Some((dir.to_path_buf(), seq));
@@ -213,10 +214,10 @@ impl AppStateInner {
             } else {
                 raw.get(take_id)
             };
-            if let Some(buf) = buf {
-                if !buf.is_empty() {
-                    ready.insert(take_id.clone(), Arc::clone(buf));
-                }
+            if let Some(buf) = buf
+                && !buf.is_empty()
+            {
+                ready.insert(take_id.clone(), Arc::clone(buf));
             }
         }
         ready

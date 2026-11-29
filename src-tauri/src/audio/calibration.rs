@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::SampleFormat;
+use cpal::{FromSample, Sample, SampleFormat, I24};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,7 +182,7 @@ pub fn run_loopback_calibration(
     let out_dev = find_output_device(output_device_id)
         .ok_or_else(|| anyhow!("No se encontró ningún dispositivo de salida"))?;
     let out_cfg = out_dev.default_output_config()?;
-    let out_sr = out_cfg.sample_rate().0;
+    let out_sr = out_cfg.sample_rate();
     let out_ch = out_cfg.channels() as usize;
 
     // 4 crisp chirps spaced 550 ms apart over 2.5 seconds
@@ -240,41 +240,35 @@ pub fn run_loopback_calibration(
         let in_dev = find_input_device(input_device_id)
             .ok_or_else(|| anyhow!("No se encontró ningún micrófono de entrada"))?;
         let in_cfg = in_dev.default_input_config()?;
-        let in_sr = in_cfg.sample_rate().0;
+        let in_sr = in_cfg.sample_rate();
         let in_ch = in_cfg.channels() as usize;
-        let in_stream_cfg: cpal::StreamConfig = in_cfg.clone().into();
-        let rec_clone = Arc::clone(&recorded_48k);
-        let started_in = Arc::clone(&out_started);
-        let done_in = Arc::clone(&done);
+        let in_stream_cfg: cpal::StreamConfig = in_cfg.into();
 
-        let stream = match in_cfg.sample_format() {
-            SampleFormat::F32 => in_dev.build_input_stream(
-                &in_stream_cfg,
-                move |data: &[f32], _| {
-                    if !started_in.load(Ordering::Acquire) || done_in.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if let Ok(mut buf) = rec_clone.try_lock() {
-                        for frame in data.chunks_exact(in_ch) {
-                            buf.push(extract_channel(frame, channel_mode));
-                        }
-                    }
-                },
-                |_| {},
-                None,
-            )?,
-            SampleFormat::I16 => in_dev.build_input_stream(
-                &in_stream_cfg,
-                move |data: &[i16], _| {
+        fn build_cal_in<T>(
+            in_dev: &cpal::Device,
+            in_stream_cfg: cpal::StreamConfig,
+            in_ch: usize,
+            channel_mode: InputChannelMode,
+            rec_clone: Arc<Mutex<Vec<f32>>>,
+            started_in: Arc<AtomicBool>,
+            done_in: Arc<AtomicBool>,
+        ) -> Result<cpal::Stream>
+        where
+            T: cpal::SizedSample,
+            f32: FromSample<T>,
+        {
+            let stream = in_dev.build_input_stream(
+                in_stream_cfg,
+                move |data: &[T], _| {
                     if !started_in.load(Ordering::Acquire) || done_in.load(Ordering::Acquire) {
                         return;
                     }
                     if let Ok(mut buf) = rec_clone.try_lock() {
                         let mut tmp = [0.0_f32; 8];
-                        let ch = in_ch.min(8);
+                        let ch = in_ch.min(tmp.len());
                         for frame in data.chunks_exact(in_ch) {
                             for c in 0..ch {
-                                tmp[c] = frame[c] as f32 / i16::MAX as f32;
+                                tmp[c] = f32::from_sample(frame[c]);
                             }
                             buf.push(extract_channel(&tmp[..ch], channel_mode));
                         }
@@ -282,6 +276,28 @@ pub fn run_loopback_calibration(
                 },
                 |_| {},
                 None,
+            )?;
+            Ok(stream)
+        }
+
+        let rec_clone = Arc::clone(&recorded_48k);
+        let started_in = Arc::clone(&out_started);
+        let done_in = Arc::clone(&done);
+        let stream = match in_cfg.sample_format() {
+            SampleFormat::F32 => build_cal_in::<f32>(
+                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+            )?,
+            SampleFormat::I32 => build_cal_in::<i32>(
+                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+            )?,
+            SampleFormat::I24 => build_cal_in::<I24>(
+                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+            )?,
+            SampleFormat::I16 => build_cal_in::<i16>(
+                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
+            )?,
+            SampleFormat::U16 => build_cal_in::<u16>(
+                &in_dev, in_stream_cfg, in_ch, channel_mode, rec_clone, started_in, done_in,
             )?,
             fmt => return Err(anyhow!("Formato de entrada no soportado: {fmt:?}")),
         };
@@ -290,65 +306,65 @@ pub fn run_loopback_calibration(
     };
 
     // Build output stream
+    fn build_cal_out<T>(
+        out_dev: &cpal::Device,
+        out_stream_cfg: cpal::StreamConfig,
+        out_ch: usize,
+        play_buf_out: Vec<f32>,
+        arm_out: Arc<AtomicBool>,
+        started_out: Arc<AtomicBool>,
+        done_out: Arc<AtomicBool>,
+    ) -> Result<cpal::Stream>
+    where
+        T: cpal::SizedSample + FromSample<f32>,
+    {
+        let mut play_idx = 0usize;
+        let stream = out_dev.build_output_stream(
+            out_stream_cfg,
+            move |data: &mut [T], _| {
+                if !arm_out.load(Ordering::Acquire) {
+                    data.fill(<T as Sample>::from_sample(0.0));
+                    return;
+                }
+                if play_idx == 0 {
+                    started_out.store(true, Ordering::Release);
+                }
+                for frame in data.chunks_exact_mut(out_ch) {
+                    let s = if play_idx < play_buf_out.len() {
+                        let v = play_buf_out[play_idx];
+                        play_idx += 1;
+                        <T as Sample>::from_sample(v.clamp(-1.0, 1.0))
+                    } else {
+                        done_out.store(true, Ordering::Release);
+                        <T as Sample>::from_sample(0.0)
+                    };
+                    for ch_out in frame.iter_mut() {
+                        *ch_out = s;
+                    }
+                }
+            },
+            |_| {},
+            None,
+        )?;
+        Ok(stream)
+    }
+
     let arm_out = Arc::clone(&arm_playback);
     let started_out = Arc::clone(&out_started);
     let done_out = Arc::clone(&done);
-    let out_stream_cfg: cpal::StreamConfig = out_cfg.clone().into();
-    let mut play_idx = 0usize;
+    let out_stream_cfg: cpal::StreamConfig = out_cfg.into();
     let out_stream = match out_cfg.sample_format() {
-        SampleFormat::F32 => out_dev.build_output_stream(
-            &out_stream_cfg,
-            move |data: &mut [f32], _| {
-                if !arm_out.load(Ordering::Acquire) {
-                    data.fill(0.0);
-                    return;
-                }
-                if play_idx == 0 {
-                    started_out.store(true, Ordering::Release);
-                }
-                for frame in data.chunks_exact_mut(out_ch) {
-                    let s = if play_idx < play_buf_out.len() {
-                        let v = play_buf_out[play_idx];
-                        play_idx += 1;
-                        v
-                    } else {
-                        done_out.store(true, Ordering::Release);
-                        0.0
-                    };
-                    for ch_out in frame.iter_mut() {
-                        *ch_out = s;
-                    }
-                }
-            },
-            |_| {},
-            None,
+        SampleFormat::F32 => build_cal_out::<f32>(
+            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
         )?,
-        SampleFormat::I16 => out_dev.build_output_stream(
-            &out_stream_cfg,
-            move |data: &mut [i16], _| {
-                if !arm_out.load(Ordering::Acquire) {
-                    data.fill(0);
-                    return;
-                }
-                if play_idx == 0 {
-                    started_out.store(true, Ordering::Release);
-                }
-                for frame in data.chunks_exact_mut(out_ch) {
-                    let s = if play_idx < play_buf_out.len() {
-                        let v = play_buf_out[play_idx];
-                        play_idx += 1;
-                        (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-                    } else {
-                        done_out.store(true, Ordering::Release);
-                        0
-                    };
-                    for ch_out in frame.iter_mut() {
-                        *ch_out = s;
-                    }
-                }
-            },
-            |_| {},
-            None,
+        SampleFormat::I32 => build_cal_out::<i32>(
+            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+        )?,
+        SampleFormat::I24 => build_cal_out::<I24>(
+            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
+        )?,
+        SampleFormat::I16 => build_cal_out::<i16>(
+            &out_dev, out_stream_cfg, out_ch, play_buf_out, arm_out, started_out, done_out,
         )?,
         fmt => return Err(anyhow!("Formato de salida no soportado: {fmt:?}")),
     };
