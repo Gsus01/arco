@@ -380,6 +380,10 @@ object VideoExportEngine {
         channels = (bb.getShort(body + 2).toInt() and 0xFFFF).coerceAtLeast(1)
         sampleRate = bb.getInt(body + 4).coerceAtLeast(8_000)
         bitsPerSample = bb.getShort(body + 14).toInt() and 0xFFFF
+        // WAVE_FORMAT_EXTENSIBLE (0xFFFE, written by hound for >16-bit WAV) stores the real tag in SubFormat[0..2].
+        if (audioFormat == 0xFFFE && size >= 40 && body + 26 <= all.size) {
+          audioFormat = bb.getShort(body + 24).toInt() and 0xFFFF
+        }
       } else if (id == "data") {
         dataOffset = body
         dataSize = min(size, all.size - body).coerceAtLeast(0)
@@ -406,15 +410,34 @@ object VideoExportEngine {
       return Pcm16Data(sampleRate, channels, out)
     }
 
-    // 32-bit IEEE float fallback
-    val sampleCount = dataSize / 4
-    val out = ByteArray(sampleCount * 2)
-    val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-    for (i in 0 until sampleCount) {
-      val f = bb.getFloat(dataOffset + i * 4).coerceIn(-1f, 1f)
-      outBuf.putShort((f * 32767f).roundToInt().toShort())
+    if (audioFormat == 1 && bitsPerSample == 32) {
+      val sampleCount = dataSize / 4
+      val out = ByteArray(sampleCount * 2)
+      var src = dataOffset
+      var dst = 0
+      for (i in 0 until sampleCount) {
+        out[dst++] = all[src + 2]
+        out[dst++] = all[src + 3]
+        src += 4
+      }
+      return Pcm16Data(sampleRate, channels, out)
     }
-    return Pcm16Data(sampleRate, channels, out)
+
+    if (audioFormat == 3 && bitsPerSample == 32) {
+      val sampleCount = dataSize / 4
+      val out = ByteArray(sampleCount * 2)
+      val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+      for (i in 0 until sampleCount) {
+        val raw = bb.getFloat(dataOffset + i * 4)
+        val f = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+        outBuf.putShort((f * 32767f).roundToInt().toShort())
+      }
+      return Pcm16Data(sampleRate, channels, out)
+    }
+
+    throw IllegalArgumentException(
+      "Formato WAV no soportado (format=0x${audioFormat.toString(16)}, bits=$bitsPerSample)."
+    )
   }
 
   private class CellDecoder(cell: VideoRenderCell) {

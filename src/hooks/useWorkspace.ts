@@ -28,6 +28,22 @@ function definedOnly<T extends object>(obj: T): Partial<T> {
 }
 
 /** Optimistic local mirror of `update_project_settings` (backend reply stays authoritative). */
+export function findNewlySavedTakeId(
+  prevProject: Project | null,
+  nextProject: Project,
+  trackId: string | null
+): string | null {
+  if (!trackId) return null;
+  const nextTrack = nextProject.tracks.find((t) => t.id === trackId);
+  const candidateId = nextTrack?.activeTakeId ?? null;
+  if (!candidateId) return null;
+  const prevTrack = prevProject?.tracks.find((t) => t.id === trackId);
+  if (prevTrack?.takes.some((tk) => tk.id === candidateId)) {
+    return null;
+  }
+  return candidateId;
+}
+
 export function applySettingsPatch(p: Project, patch: ProjectSettingsPatch): Project {
   const { denoise, ...rest } = patch;
   const next: Project = { ...p, ...definedOnly(rest) };
@@ -407,11 +423,10 @@ export function useWorkspace({
           setSavingTake(snapshot);
         }
         try {
+          const prevProject = projectRef.current;
           const updated = await api.stopRecord(true);
           let finalProject = updated;
-          const savedTakeId = recTrackId
-            ? updated.tracks.find((t) => t.id === recTrackId)?.activeTakeId ?? null
-            : null;
+          const savedTakeId = findNewlySavedTakeId(prevProject, updated, recTrackId);
           if (recTrackId && savedTakeId && onFinishVideoRecordRef.current) {
             try {
               const withVideo = await onFinishVideoRecordRef.current(
@@ -426,7 +441,7 @@ export function useWorkspace({
             await onDiscardVideoRecordRef.current();
           }
           setProject(finalProject);
-          if (snapshot) {
+          if (savedTakeId) {
             flashStatus("Toma guardada.");
           }
         } catch (e) {
