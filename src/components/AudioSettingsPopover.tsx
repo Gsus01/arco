@@ -1,0 +1,161 @@
+import React from "react";
+import { Activity, Headphones, Mic, RefreshCw } from "lucide-react";
+import type { ProjectSettingsPatch } from "../api";
+import type { AudioConfig, AudioDeviceList, InputChannelMode } from "../types";
+import { NumberStepper } from "./NumberStepper";
+
+interface AudioSettingsPopoverProps {
+  audioConfig: AudioConfig;
+  devices: AudioDeviceList;
+  latencyCompensationMs: number;
+  isRecordingSession: boolean;
+  onRefreshDevices: () => void;
+  onAudioConfigChange: (config: AudioConfig) => void;
+  onUpdateProject: (patch: ProjectSettingsPatch) => void;
+  onOpenCalibration: () => void;
+}
+
+export const AudioSettingsPopover: React.FC<AudioSettingsPopoverProps> = React.memo(
+  ({
+    audioConfig,
+    devices,
+    latencyCompensationMs,
+    isRecordingSession,
+    onRefreshDevices,
+    onAudioConfigChange,
+    onUpdateProject,
+    onOpenCalibration,
+  }) => {
+    return (
+      <div className="popover-panel audio-popover" data-testid="audio-popover">
+        <div className="popover-title-row">
+          <span>Audio</span>
+          <button
+            className="icon-btn"
+            onClick={onRefreshDevices}
+            title="Actualizar dispositivos"
+          >
+            <RefreshCw size={13} />
+          </button>
+        </div>
+
+        <div className="popover-section">
+          <label className="popover-stack">
+            <span className="popover-label">
+              <Mic size={12} /> Entrada
+            </span>
+            <select
+              className="popover-select full"
+              value={audioConfig.inputDeviceId ?? ""}
+              onChange={(e) =>
+                onAudioConfigChange({
+                  ...audioConfig,
+                  inputDeviceId: e.target.value || null,
+                })
+              }
+              disabled={isRecordingSession}
+            >
+              <option value="">Predeterminada del sistema</option>
+              {devices.inputs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.channels}ch · {Math.round(d.sampleRate / 1000)}kHz)
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="popover-stack">
+            <span className="popover-label">Canal</span>
+            <select
+              className="popover-select full"
+              value={audioConfig.inputChannelMode}
+              onChange={(e) =>
+                onAudioConfigChange({
+                  ...audioConfig,
+                  inputChannelMode: e.target.value as InputChannelMode,
+                })
+              }
+              disabled={isRecordingSession}
+            >
+              <option value="monoCh1">Canal 1 (Mono)</option>
+              <option value="monoCh2">Canal 2 (Mono)</option>
+              <option value="stereoMix">Estéreo (suma mono)</option>
+            </select>
+          </label>
+
+          <div className="popover-row">
+            <span>Captura RAW</span>
+            <button
+              className={`switch-pill ${audioConfig.rawInputMode ? "on" : ""}`}
+              disabled={isRecordingSession}
+              onClick={() =>
+                onAudioConfigChange({
+                  ...audioConfig,
+                  rawInputMode: !audioConfig.rawInputMode,
+                })
+              }
+            >
+              {audioConfig.rawInputMode ? "ON" : "OFF"}
+            </button>
+          </div>
+          <div className="popover-hint">
+            Omite el procesado automático de micrófono del sistema.
+          </div>
+
+          <label className="popover-stack">
+            <span className="popover-label">
+              <Headphones size={12} /> Salida
+            </span>
+            <select
+              className="popover-select full"
+              value={audioConfig.outputDeviceId ?? ""}
+              onChange={(e) =>
+                onAudioConfigChange({
+                  ...audioConfig,
+                  outputDeviceId: e.target.value || null,
+                })
+              }
+              disabled={isRecordingSession}
+            >
+              <option value="">Predeterminada del sistema</option>
+              {devices.outputs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({Math.round(d.sampleRate / 1000)}kHz)
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="popover-section">
+          <div className="popover-row">
+            <span>Compensación de latencia</span>
+            <div className="latency-inline">
+              <NumberStepper
+                value={latencyCompensationMs}
+                min={0}
+                max={250}
+                step={1}
+                shiftStep={5}
+                decimals={1}
+                ariaLabel="Compensación de latencia en milisegundos"
+                onChange={(nextMs) =>
+                  onUpdateProject({ latencyCompensationMs: nextMs })
+                }
+              />
+              <span className="unit-ms">ms</span>
+            </div>
+          </div>
+          <button
+            className="btn-calibrate-full"
+            disabled={isRecordingSession}
+            onClick={onOpenCalibration}
+          >
+            <Activity size={14} />
+            <span>Calibrar latencia...</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+);

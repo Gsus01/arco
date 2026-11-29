@@ -96,4 +96,44 @@ describe("FxInspector component", () => {
     fireEvent.click(screen.getByTestId("fx-close-btn"));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("supports bottom-sheet presentation seam without desktop dock toggle", async () => {
+    const backend = createMockBackend("multitrack");
+    const { project } = await backend.getWorkspaceState();
+    backend.dispose();
+
+    render(
+      <FxInspector
+        project={project}
+        targetTrack={null}
+        targetTrackColor="#c98a4b"
+        mode="sheet"
+        onModeChange={vi.fn()}
+        dockWidth={340}
+        onDockWidthChange={vi.fn()}
+        floatRect={{ x: 20, y: 66, width: 368, height: 500 }}
+        onFloatRectChange={vi.fn()}
+        uiScale={1}
+        focusPulseKey={0}
+        telemetry={IDLE_TELEMETRY}
+        isRecordingSession={false}
+        processingDenoise={false}
+        onUpdateProject={vi.fn()}
+        onDenoiseStrengthChange={vi.fn()}
+        onUpdateTrackFx={vi.fn()}
+        onCaptureNoiseProfile={vi.fn().mockResolvedValue(undefined)}
+        onCancelNoiseCapture={vi.fn()}
+        onClearNoiseProfile={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />
+    );
+
+    const inspector = screen.getByTestId("fx-inspector");
+    expect(inspector).toHaveAttribute("data-mode", "sheet");
+    expect(screen.queryByTestId("fx-mode-toggle-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("fx-card-reverb")).toBeInTheDocument();
+    expect(screen.getByTestId("fx-card-denoise")).toBeInTheDocument();
+    expect(screen.getByTestId("fx-card-eq")).toBeInTheDocument();
+    expect(screen.getByTestId("fx-card-compressor")).toBeInTheDocument();
+  });
 });
