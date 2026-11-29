@@ -65,6 +65,71 @@
   line-height: 1.5;
 }
 
+.modal-backdrop.take-video-dialog {
+  margin: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  align-items: center;
+  color: inherit;
+}
+
+.take-video-dialog:not([open]) {
+  display: none;
+}
+
+.take-video-dialog::backdrop {
+  background: transparent;
+}
+
+.modal-card.take-video-card {
+  width: 680px;
+  max-height: 100%;
+  overflow: auto;
+}
+
+.take-video-card .modal-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.take-video-card .icon-btn {
+  flex-shrink: 0;
+}
+
+.take-video-card video,
+.take-video-placeholder {
+  width: 100%;
+  border-radius: 6px;
+  background: var(--bg-recessed);
+}
+
+.take-video-card video {
+  max-height: 65dvh;
+  object-fit: contain;
+}
+
+.take-video-mirrored {
+  transform: scaleX(-1);
+}
+
+.take-video-mirrored::-webkit-media-controls-enclosure {
+  transform: scaleX(-1);
+}
+
+.take-video-placeholder {
+  height: min(45dvh, 340px);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+}
+
 /* Calibration modal */
 .cal-steps {
   margin: 0;

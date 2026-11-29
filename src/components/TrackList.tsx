@@ -27,6 +27,7 @@ interface TrackListProps {
   onResetZoom: () => void;
   onSelectTrack: (trackId: string) => void;
   onOpenTrackFx: (trackId: string) => void;
+  onOpenTakeVideo: (trackId: string) => void;
   onToggleTrackFxBypass: (trackId: string) => void;
   onRecordToggle: (trackId: string) => void;
   onUpdateTrack: (trackId: string, patch: TrackPatch) => void;
@@ -54,6 +55,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   onResetZoom,
   onSelectTrack,
   onOpenTrackFx,
+  onOpenTakeVideo,
   onToggleTrackFxBypass,
   onRecordToggle,
   onUpdateTrack,
@@ -151,6 +153,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   beatsPerBar={project.beatsPerBar}
                   onSelect={onSelectTrack}
                   onOpenTrackFx={onOpenTrackFx}
+                  onOpenTakeVideo={onOpenTakeVideo}
                   onToggleTrackFxBypass={onToggleTrackFxBypass}
                   onRecordToggle={onRecordToggle}
                   onUpdate={onUpdateTrack}

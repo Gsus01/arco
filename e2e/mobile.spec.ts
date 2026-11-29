@@ -62,6 +62,30 @@ test.describe("Mobile / tablet touch layout", () => {
     await expectNoHorizontalOverflow(page);
   });
 
+  test("opens take video with touch-sized controls", async ({ page }) => {
+    await page.goto("/?scenario=multitrack");
+    const firstRow = page.getByTestId("track-row").first();
+    let open = firstRow.getByTestId("track-video-badge");
+    if (page.viewportSize()!.width <= 640) {
+      await firstRow.getByTestId("track-more-btn").tap();
+      open = page.getByRole("button", { name: "Ver vídeo", exact: true });
+    }
+    const openBox = (await open.boundingBox())!;
+    expect(openBox.width).toBeGreaterThanOrEqual(44);
+    expect(openBox.height).toBeGreaterThanOrEqual(44);
+    await open.tap();
+
+    const modal = page.getByRole("dialog", { name: "Violín I · Toma 2" });
+    await expect(modal).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    const close = modal.getByRole("button", { name: "Cerrar" });
+    const closeBox = (await close.boundingBox())!;
+    expect(closeBox.width).toBeGreaterThanOrEqual(44);
+    expect(closeBox.height).toBeGreaterThanOrEqual(44);
+    await close.tap();
+    await expect(modal).toHaveCount(0);
+  });
+
   test("shows FX as a bottom sheet with module tabs", async ({ page }) => {
     await page.goto("/?scenario=multitrack");
     await page.getByTestId("global-fx-btn").click();

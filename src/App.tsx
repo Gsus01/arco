@@ -8,6 +8,7 @@ import { ProjectManagerModal } from "./components/ProjectManagerModal";
 import { RecordingHud } from "./components/RecordingHud";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
+import { TakeVideoPreviewModal } from "./components/TakeVideoPreviewModal";
 import { TopBar, type OpenPopover } from "./components/TopBar";
 import { TrackList } from "./components/TrackList";
 import { useCamera } from "./hooks/useCamera";
@@ -40,6 +41,7 @@ export default function App() {
   const [showExport, setShowExport] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
   const compactLayout = useMediaQuery(COMPACT_QUERY);
   const narrowLayout = useMediaQuery(SHEET_FX_QUERY);
 
@@ -81,6 +83,7 @@ export default function App() {
 
   const handleProjectReset = useCallback(() => {
     setFxTarget(null);
+    setPreviewTrackId(null);
   }, []);
 
   const handleTrackDeleted = useCallback((trackId: string) => {
@@ -164,6 +167,7 @@ export default function App() {
   const handleCloseCalibration = useCallback(() => setShowCalibration(false), []);
   const handleOpenExport = useCallback(() => setShowExport(true), []);
   const handleCloseExport = useCallback(() => setShowExport(false), []);
+  const handleCloseTakeVideo = useCallback(() => setPreviewTrackId(null), []);
   const handleOpenProjects = useCallback(() => setShowProjects(true), []);
   const handleCloseProjects = useCallback(() => setShowProjects(false), []);
   const handleRenameCurrent = useCallback(
@@ -175,9 +179,18 @@ export default function App() {
     void ws.startOrStopRecord();
   }, [ws.startOrStopRecord]);
 
+  const previewTrack = previewTrackId
+    ? ws.project?.tracks.find((track) => track.id === previewTrackId)
+    : undefined;
+  const previewTake = previewTrack?.takes.find((take) => take.id === previewTrack.activeTakeId);
+  const previewVideoUrl = previewTake?.videoFileName
+    ? api.getTakeVideoUrl(previewTake.videoFileName)
+    : null;
+
   useKeyboardShortcuts({
     showCalibration,
     showExport,
+    showTakeVideoPreview: Boolean(previewTake?.videoFileName),
     showShortcuts,
     setShowShortcuts,
     fxTarget,
@@ -279,6 +292,7 @@ export default function App() {
             onResetZoom={viewport.resetTimelineZoom}
             onSelectTrack={ws.selectTrack}
             onOpenTrackFx={handleOpenTrackFx}
+            onOpenTakeVideo={setPreviewTrackId}
             onToggleTrackFxBypass={ws.toggleTrackFxBypass}
             onRecordToggle={ws.startOrStopRecord}
             onUpdateTrack={ws.updateTrack}
@@ -358,6 +372,16 @@ export default function App() {
       )}
 
       {showExport && <ExportModal project={project} onClose={handleCloseExport} />}
+
+      {previewTrack && previewTake?.videoFileName && (
+        <TakeVideoPreviewModal
+          key={previewTake.id}
+          trackName={previewTrack.name}
+          take={previewTake}
+          videoUrl={previewVideoUrl}
+          onClose={handleCloseTakeVideo}
+        />
+      )}
 
       {showShortcuts && <ShortcutsModal onClose={handleCloseShortcuts} />}
 

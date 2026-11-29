@@ -119,6 +119,7 @@ export interface ArcoApi {
     settings: IndividualVideoExportSettings
   ) => Promise<VideoExportSummary>;
   revealInExplorer: (path: string) => Promise<void>;
+  getTakeVideoUrl: (fileName: string) => string | null;
 
   // Streaming video capture storage (linked 1:1 to takes in `takes/`).
   beginVideoCapture: (extension: "mp4" | "webm") => Promise<string>;

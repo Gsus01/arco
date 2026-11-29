@@ -33,6 +33,7 @@ interface TrackRowProps {
   beatsPerBar: number;
   onSelect: (trackId: string) => void;
   onOpenTrackFx: (trackId: string) => void;
+  onOpenTakeVideo: (trackId: string) => void;
   onToggleTrackFxBypass: (trackId: string) => void;
   onRecordToggle: (trackId: string) => void;
   onUpdate: (trackId: string, patch: {
@@ -79,6 +80,7 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
   beatsPerBar,
   onSelect: onSelectTrack,
   onOpenTrackFx: onOpenTrackFxFor,
+  onOpenTakeVideo,
   onToggleTrackFxBypass: onToggleTrackFxBypassFor,
   onRecordToggle: onRecordToggleFor,
   onUpdate: onUpdateTrack,
@@ -316,6 +318,21 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
           <div className="popover-title">{track.name}</div>
           <div className="track-mixer-row">{mixerControls}</div>
           {takeSelect}
+          {activeTake?.videoFileName && (
+            <button
+              type="button"
+              className="popover-action-btn"
+              aria-haspopup="dialog"
+              onClick={() => {
+                moreButtonRef.current?.focus();
+                setMenuOpen(false);
+                onOpenTakeVideo(trackId);
+              }}
+            >
+              <Video size={14} />
+              <span>Ver vídeo</span>
+            </button>
+          )}
         </div>
       )}
       <div className="popover-section">
@@ -467,13 +484,17 @@ const TrackRowImpl: React.FC<TrackRowProps> = ({
                 {takeSelect}
 
                 {activeTake?.videoFileName && (
-                  <span
+                  <button
+                    type="button"
                     className="track-video-badge"
                     data-testid="track-video-badge"
-                    title="Esta toma incluye vídeo"
+                    aria-label={`Ver vídeo de ${track.name}`}
+                    aria-haspopup="dialog"
+                    title={`Ver vídeo de ${activeTake.name}`}
+                    onClick={() => onOpenTakeVideo(trackId)}
                   >
-                    <Video size={11} />
-                  </span>
+                    <Video size={13} />
+                  </button>
                 )}
 
                 {Math.abs(track.offsetMs) >= 0.5 && (
