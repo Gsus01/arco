@@ -227,6 +227,83 @@ where
     })
 }
 
+/// Renders a single track's active take through the exact same `MixChain` + denoise pipeline
+/// as the master mixdown, aligned from `t = 0` (applying `track.offset_ms`), for individual
+/// video stem export.
+pub fn export_single_track_wav(
+    project_dir: &Path,
+    project: &Project,
+    track: &Track,
+    output_path: &Path,
+    normalize: bool,
+    ready_buffers: &HashMap<String, Arc<Vec<f32>>>,
+) -> AppResult<ExportSummary> {
+    let sr = project.sample_rate;
+    let take_id = track.active_take_id.as_ref().ok_or_else(|| {
+        AppError::Export(format!("La pista {} no tiene toma activa.", track.name))
+    })?;
+    let take = track
+        .takes
+        .iter()
+        .find(|t| &t.id == take_id)
+        .ok_or_else(|| AppError::Export(format!("Toma activa no encontrada en {}.", track.name)))?;
+
+    let samples_arc = if let Some(buf) = ready_buffers.get(take_id) {
+        Arc::clone(buf)
+    } else {
+        let wav_path = takes_dir(project_dir).join(&take.file_name);
+        let raw_samples = read_wav_mono(&wav_path, sr)?;
+        let processed = if let Some(dn_settings) = effective_denoise(track, project) {
+            denoise_audio(&raw_samples, sr, dn_settings)
+        } else {
+            raw_samples
+        };
+        Arc::new(processed)
+    };
+
+    let mut mix_track = track_to_mix_track(track, sr, samples_arc, false);
+    mix_track.muted = false;
+    mix_track.solo = false;
+    let tracks = [mix_track];
+    let master_fx = project_master_fx(project);
+    let (mut left, mut right) = render_mixdown_buffers(&tracks, &master_fx, sr, |_, _| {})?;
+    let total_len = left.len();
+
+    let mut peak = 0.0_f32;
+    for (&l, &r) in left.iter().zip(right.iter()) {
+        peak = peak.max(l.abs()).max(r.abs());
+    }
+    if normalize && peak > 1e-6 {
+        let target = 0.89125_f32;
+        let scale = target / peak;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            *l *= scale;
+            *r *= scale;
+        }
+        peak = target;
+    } else if peak > 1.0 {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            *l = l.tanh();
+            *r = r.tanh();
+        }
+        peak = 1.0;
+    }
+
+    write_wav_i24_stereo(output_path, &left, &right, sr)?;
+    let peak_db = if peak > 1e-6 {
+        20.0 * peak.log10()
+    } else {
+        -120.0
+    };
+
+    Ok(ExportSummary {
+        output_path: output_path.to_string_lossy().to_string(),
+        duration_secs: total_len as f64 / sr as f64,
+        peak_db,
+        tracks_included: 1,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +345,12 @@ mod tests {
                 duration_secs: samples.len() as f64 / PROJECT_SAMPLE_RATE as f64,
                 peaks: compute_peaks(&samples, WAVEFORM_BUCKETS),
                 created_at: 0,
+                video_file_name: None,
+                video_start_offset_ms: 0.0,
+                video_sync_offset_ms: 0.0,
+                video_width: None,
+                video_height: None,
+                video_mirrored: false,
             });
             track.active_take_id = Some(take_id);
         }
@@ -368,6 +451,12 @@ mod tests {
                 duration_secs: len as f64 / PROJECT_SAMPLE_RATE as f64,
                 peaks: Vec::new(),
                 created_at: 0,
+                video_file_name: None,
+                video_start_offset_ms: 0.0,
+                video_sync_offset_ms: 0.0,
+                video_width: None,
+                video_height: None,
+                video_mirrored: false,
             });
             track.active_take_id = Some(take_id.clone());
             ready.insert(take_id, Arc::clone(&arc));

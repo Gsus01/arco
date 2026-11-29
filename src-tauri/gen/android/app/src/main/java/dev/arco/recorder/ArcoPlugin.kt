@@ -21,16 +21,44 @@ import java.io.File
 class SharedFileArgs {
   lateinit var path: String
   var mimeType: String = "audio/wav"
+  var subDir: String? = null
+}
+
+@InvokeArg
+class RenderCellArgs {
+  lateinit var videoPath: String
+  var x: Int = 0
+  var y: Int = 0
+  var width: Int = 2
+  var height: Int = 2
+  var trimStartMs: Double = 0.0
+  var padStartMs: Double = 0.0
+  var mirrored: Boolean = false
+  var label: String? = null
+}
+
+@InvokeArg
+class RenderVideoArgs {
+  lateinit var outputPath: String
+  var width: Int = 1080
+  var height: Int = 1920
+  var fps: Int = 30
+  var durationSecs: Double = 1.0
+  var borderColor: String = "#111215"
+  var audioWavPath: String? = null
+  var cells: Array<RenderCellArgs> = emptyArray()
 }
 
 /**
- * Android services for the Rust side (`src-tauri/src/commands/mobile.rs`): the RECORD_AUDIO
- * runtime permission (via the inherited `requestPermissions` command), the share sheet and
- * saving exports into the public Downloads folder.
+ * Android services for the Rust side (`src-tauri/src/commands/mobile.rs`):
+ * - Runtime RECORD_AUDIO & CAMERA permissions (via inherited `requestPermissions`),
+ * - Share sheet and Downloads saving for WAV & MP4 exports,
+ * - Hardware-accelerated MP4 collage / synchronized track rendering via MediaCodec + EGL.
  */
 @TauriPlugin(
   permissions = [
-    Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")
+    Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone"),
+    Permission(strings = [Manifest.permission.CAMERA], alias = "camera"),
   ]
 )
 class ArcoPlugin(private val activity: Activity) : Plugin(activity) {
@@ -65,10 +93,21 @@ class ArcoPlugin(private val activity: Activity) : Plugin(activity) {
     try {
       val args = invoke.parseArgs(SharedFileArgs::class.java)
       val file = File(args.path)
+      val cleanSub = args.subDir?.trim()?.replace(Regex("[^\\p{L}\\p{N}_\\- ]"), "")?.take(48)
+      val relPath = if (!cleanSub.isNullOrEmpty()) {
+        "${Environment.DIRECTORY_DOWNLOADS}/Arco/$cleanSub"
+      } else {
+        "${Environment.DIRECTORY_DOWNLOADS}/Arco"
+      }
+      val displayRel = if (!cleanSub.isNullOrEmpty()) {
+        "Descargas/Arco/$cleanSub/${file.name}"
+      } else {
+        "Descargas/Arco/${file.name}"
+      }
       val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
         put(MediaStore.MediaColumns.MIME_TYPE, args.mimeType)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Arco")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
       }
       val resolver = activity.contentResolver
       val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -76,9 +115,51 @@ class ArcoPlugin(private val activity: Activity) : Plugin(activity) {
       val out = resolver.openOutputStream(uri)
         ?: throw IllegalStateException("No se pudo abrir el destino")
       out.use { dst -> file.inputStream().use { src -> src.copyTo(dst) } }
-      invoke.resolve(JSObject().put("location", "Descargas/Arco/${file.name}"))
+      invoke.resolve(JSObject().put("location", displayRel))
     } catch (e: Exception) {
       invoke.reject("No se pudo guardar en Descargas: ${e.message}")
     }
+  }
+
+  @Command
+  fun renderVideo(invoke: Invoke) {
+    val args = try {
+      invoke.parseArgs(RenderVideoArgs::class.java)
+    } catch (e: Exception) {
+      invoke.reject("Parámetros de render inválidos: ${e.message}")
+      return
+    }
+
+    val spec = VideoRenderSpec(
+      outputPath = args.outputPath,
+      width = args.width,
+      height = args.height,
+      fps = args.fps,
+      durationSecs = args.durationSecs,
+      borderColor = args.borderColor,
+      audioWavPath = args.audioWavPath,
+      cells = args.cells.map { c ->
+        VideoRenderCell(
+          videoPath = c.videoPath,
+          x = c.x,
+          y = c.y,
+          width = c.width,
+          height = c.height,
+          trimStartMs = c.trimStartMs,
+          padStartMs = c.padStartMs,
+          mirrored = c.mirrored,
+          label = c.label,
+        )
+      }
+    )
+
+    Thread({
+      try {
+        VideoExportEngine.render(spec)
+        invoke.resolve(JSObject().put("ok", true))
+      } catch (e: Exception) {
+        invoke.reject("Error renderizando vídeo en Android: ${e.message}")
+      }
+    }, "arco-video-render").start()
   }
 }

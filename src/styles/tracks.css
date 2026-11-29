@@ -143,6 +143,14 @@
   color: var(--text);
 }
 
+.track-popover-desktop {
+  position: fixed;
+  right: auto;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
+
 /* Row 2: Precision Volume Fader + Rotary Pan Knob */
 .track-mixer-row {
   display: flex;
@@ -333,4 +341,22 @@
   height: 100%;
   display: block;
   cursor: pointer;
+}
+
+.track-video-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+
+.track-video-badge:hover {
+  background: rgba(56, 189, 248, 0.28);
 }

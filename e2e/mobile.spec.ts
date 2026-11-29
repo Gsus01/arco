@@ -62,6 +62,30 @@ test.describe("Mobile / tablet touch layout", () => {
     await expectNoHorizontalOverflow(page);
   });
 
+  test("opens take video with touch-sized controls", async ({ page }) => {
+    await page.goto("/?scenario=multitrack");
+    const firstRow = page.getByTestId("track-row").first();
+    let open = firstRow.getByTestId("track-video-badge");
+    if (page.viewportSize()!.width <= 640) {
+      await firstRow.getByTestId("track-more-btn").tap();
+      open = page.getByRole("button", { name: "Ver vídeo", exact: true });
+    }
+    const openBox = (await open.boundingBox())!;
+    expect(openBox.width).toBeGreaterThanOrEqual(44);
+    expect(openBox.height).toBeGreaterThanOrEqual(44);
+    await open.tap();
+
+    const modal = page.getByRole("dialog", { name: "Violín I · Toma 2" });
+    await expect(modal).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    const close = modal.getByRole("button", { name: "Cerrar" });
+    const closeBox = (await close.boundingBox())!;
+    expect(closeBox.width).toBeGreaterThanOrEqual(44);
+    expect(closeBox.height).toBeGreaterThanOrEqual(44);
+    await close.tap();
+    await expect(modal).toHaveCount(0);
+  });
+
   test("shows FX as a bottom sheet with module tabs", async ({ page }) => {
     await page.goto("/?scenario=multitrack");
     await page.getByTestId("global-fx-btn").click();
@@ -124,5 +148,35 @@ test.describe("Mobile / tablet touch layout", () => {
     await modal.getByTestId("export-save-downloads-btn").click();
     await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/");
     await expect(modal.getByRole("button", { name: "Mostrar archivo" })).toHaveCount(0);
+  });
+
+  test("supports camera preview and MP4 video exports on mobile without overflow", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=multitrack");
+    await page.getByTestId("camera-toggle-btn").click();
+    await expect(page.getByTestId("camera-preview")).toBeVisible();
+    await page.getByTestId("camera-menu-btn").click();
+    await page.getByRole("switch", { name: "Guía de encuadre" }).tap();
+    await page.getByLabel("Formato").selectOption("4:5");
+    await expect(page.getByTestId("camera-framing-mask")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+
+    await page.getByTestId("btn-export").click();
+    const modal = page.getByTestId("export-modal");
+    await modal.getByTestId("export-tab-collage").click();
+    await expect(modal.getByTestId("video-collage-preview")).toBeVisible();
+    await modal.getByTestId("export-video-collage-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("cache/exports");
+    await modal.getByTestId("export-save-downloads-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/");
+    await expect(modal.getByTestId("export-share-btn")).toBeVisible();
+
+    await modal.getByTestId("export-tab-individual").click();
+    await modal.getByTestId("export-video-individual-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("5 archivos sincronizados");
+    await modal.getByTestId("export-save-downloads-btn").click();
+    await expect(modal.getByTestId("export-done-card")).toContainText("Descargas/Arco/cuarteto_en_re_menor/");
+    await expectNoHorizontalOverflow(page);
   });
 });

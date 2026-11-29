@@ -28,6 +28,22 @@ function definedOnly<T extends object>(obj: T): Partial<T> {
 }
 
 /** Optimistic local mirror of `update_project_settings` (backend reply stays authoritative). */
+export function findNewlySavedTakeId(
+  prevProject: Project | null,
+  nextProject: Project,
+  trackId: string | null
+): string | null {
+  if (!trackId) return null;
+  const nextTrack = nextProject.tracks.find((t) => t.id === trackId);
+  const candidateId = nextTrack?.activeTakeId ?? null;
+  if (!candidateId) return null;
+  const prevTrack = prevProject?.tracks.find((t) => t.id === trackId);
+  if (prevTrack?.takes.some((tk) => tk.id === candidateId)) {
+    return null;
+  }
+  return candidateId;
+}
+
 export function applySettingsPatch(p: Project, patch: ProjectSettingsPatch): Project {
   const { denoise, ...rest } = patch;
   const next: Project = { ...p, ...definedOnly(rest) };
@@ -52,6 +68,9 @@ interface UseWorkspaceOptions {
   telemetryRef: React.RefObject<TelemetrySnapshot>;
   lastLiveRecRef: React.MutableRefObject<SavingTakeState | null>;
   onBeforeRecordStart: () => void;
+  onStartVideoRecord?: () => Promise<void>;
+  onFinishVideoRecord?: (trackId: string, takeId: string) => Promise<Project | null>;
+  onDiscardVideoRecord?: () => Promise<void>;
   onProjectReset: () => void;
   onTrackDeleted: (trackId: string) => void;
 }
@@ -60,6 +79,9 @@ export function useWorkspace({
   telemetryRef,
   lastLiveRecRef,
   onBeforeRecordStart,
+  onStartVideoRecord,
+  onFinishVideoRecord,
+  onDiscardVideoRecord,
   onProjectReset,
   onTrackDeleted,
 }: UseWorkspaceOptions) {
@@ -77,6 +99,8 @@ export function useWorkspace({
   });
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
+  const [isStartingPlayback, setIsStartingPlayback] = useState(false);
+  const playbackStartRef = useRef<Promise<void> | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const projectRef = useRef<Project | null>(null);
@@ -91,6 +115,12 @@ export function useWorkspace({
 
   const onBeforeRecordStartRef = useRef(onBeforeRecordStart);
   onBeforeRecordStartRef.current = onBeforeRecordStart;
+  const onStartVideoRecordRef = useRef(onStartVideoRecord);
+  onStartVideoRecordRef.current = onStartVideoRecord;
+  const onFinishVideoRecordRef = useRef(onFinishVideoRecord);
+  onFinishVideoRecordRef.current = onFinishVideoRecord;
+  const onDiscardVideoRecordRef = useRef(onDiscardVideoRecord);
+  onDiscardVideoRecordRef.current = onDiscardVideoRecord;
   const onProjectResetRef = useRef(onProjectReset);
   onProjectResetRef.current = onProjectReset;
   const onTrackDeletedRef = useRef(onTrackDeleted);
@@ -389,16 +419,41 @@ export function useWorkspace({
 
       if (isRecordingActive()) {
         const snapshot = lastLiveRecRef.current;
+        const wasRecording =
+          telemetryRef.current.mode === "recording" || snapshot !== null;
+        const recTrackId =
+          telemetryRef.current.recordingTrackId ?? snapshot?.trackId ?? null;
         if (snapshot && telemetryRef.current.mode === "recording") {
           setSavingTake(snapshot);
         }
         try {
+          const prevProject = projectRef.current;
           const updated = await api.stopRecord(true);
-          setProject(updated);
-          if (snapshot) {
+          let finalProject = updated;
+          const savedTakeId = findNewlySavedTakeId(prevProject, updated, recTrackId);
+          if (recTrackId && savedTakeId && onFinishVideoRecordRef.current) {
+            try {
+              const withVideo = await onFinishVideoRecordRef.current(
+                recTrackId,
+                savedTakeId
+              );
+              if (withVideo) finalProject = withVideo;
+            } catch (ve) {
+              flashStatus(`Toma de audio guardada; error guardando vídeo: ${ve}`);
+            }
+          } else if (onDiscardVideoRecordRef.current) {
+            await onDiscardVideoRecordRef.current();
+          }
+          setProject(finalProject);
+          if (savedTakeId) {
             flashStatus("Toma guardada.");
+          } else if (wasRecording) {
+            flashStatus("No se recibió audio del micrófono; no se guardó la toma.");
           }
         } catch (e) {
+          if (onDiscardVideoRecordRef.current) {
+            await onDiscardVideoRecordRef.current().catch(() => {});
+          }
           flashStatus(`Error guardando toma: ${e}`);
         } finally {
           setSavingTake(null);
@@ -417,9 +472,15 @@ export function useWorkspace({
       onBeforeRecordStartRef.current();
       lastLiveRecRef.current = null;
       if (!(await ensureMicrophone())) return;
+      if (onStartVideoRecordRef.current) {
+        await onStartVideoRecordRef.current();
+      }
       try {
         await api.startRecord(target);
       } catch (e) {
+        if (onDiscardVideoRecordRef.current) {
+          await onDiscardVideoRecordRef.current().catch(() => {});
+        }
         flashStatus(`No se pudo iniciar la grabación: ${e}`);
       }
     },
@@ -431,6 +492,9 @@ export function useWorkspace({
     lastLiveRecRef.current = null;
     try {
       const updated = await api.stopRecord(false);
+      if (onDiscardVideoRecordRef.current) {
+        await onDiscardVideoRecordRef.current().catch(() => {});
+      }
       setProject(updated);
       flashStatus("Toma descartada.");
     } catch (e) {
@@ -479,26 +543,81 @@ export function useWorkspace({
     [flashStatus]
   );
 
+  const setTakeVideoSyncOffset = useCallback(
+    async (trackId: string, takeId: string, offsetMs: number, applyToAll = false) => {
+      const channel = applyToAll ? "videoSync:all" : `videoSync:${takeId}`;
+      const seq = beginRequest(channel);
+      setProject((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) => ({
+            ...tr,
+            takes: tr.takes.map((tk) =>
+              applyToAll
+                ? tk.videoFileName
+                  ? { ...tk, videoSyncOffsetMs: offsetMs }
+                  : tk
+                : tr.id === trackId && tk.id === takeId
+                ? { ...tk, videoSyncOffsetMs: offsetMs }
+                : tk
+            ),
+          })),
+        };
+      });
+      try {
+        const updated = await api.setTakeVideoSyncOffset(
+          trackId,
+          takeId,
+          offsetMs,
+          applyToAll
+        );
+        if (isLatestRequest(channel, seq)) setProject(updated);
+        if (applyToAll) {
+          flashStatus(`Sincronía de vídeo (${offsetMs > 0 ? "+" : ""}${Math.round(offsetMs)} ms) aplicada a todas las tomas.`);
+        }
+      } catch (e) {
+        flashStatus(`Error guardando sincronía de vídeo: ${e}`);
+        if (isLatestRequest(channel, seq)) resyncProject();
+      }
+    },
+    [beginRequest, isLatestRequest, flashStatus, resyncProject]
+  );
+
   const seek = useCallback((secs: number) => {
     void api.seek(secs);
   }, []);
 
   const togglePlay = useCallback(async () => {
+    if (playbackStartRef.current || savingTakeRef.current) return;
     if (isRecordingActive()) {
       await startOrStopRecord();
       return;
     }
     const mode = telemetryRef.current.mode;
-    if (mode === "playing" || mode === "metronomePreview") {
-      await api.stop();
-    } else {
-      await api.play();
+    try {
+      if (mode === "playing" || mode === "metronomePreview") {
+        await api.stop();
+      } else {
+        setIsStartingPlayback(true);
+        try {
+          playbackStartRef.current = api.play();
+          await playbackStartRef.current;
+        } finally {
+          playbackStartRef.current = null;
+          setIsStartingPlayback(false);
+        }
+      }
+    } catch (e) {
+      flashStatus(`Error de reproducción: ${e}`);
     }
-  }, [isRecordingActive, startOrStopRecord, telemetryRef]);
+  }, [flashStatus, isRecordingActive, startOrStopRecord, telemetryRef]);
 
   const stopTransport = useCallback(() => {
     if (isRecordingActive()) {
       void startOrStopRecord();
+    } else if (playbackStartRef.current) {
+      void playbackStartRef.current.then(() => api.stop()).catch(() => {});
     } else {
       void api.stop();
     }
@@ -588,7 +707,9 @@ export function useWorkspace({
     selectedTrackId,
     setSelectedTrackId,
     savingTake,
+    isStartingPlayback,
     statusMessage,
+    flashStatus,
     refreshDevices,
     updateProject,
     updateTrack,
@@ -605,6 +726,7 @@ export function useWorkspace({
     toggleTrackFxBypass,
     deleteTrack,
     deleteTake,
+    setTakeVideoSyncOffset,
     seek,
     togglePlay,
     stopTransport,

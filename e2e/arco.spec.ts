@@ -64,6 +64,60 @@ test.describe("URL scenarios", () => {
 });
 
 test.describe("Core DAW interactions", () => {
+  test("continues the timeline grid, playhead, and sidebar below the tracks", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=empty");
+    const tracks = page.getByTestId("track-row");
+    for (let remaining = 3; remaining >= 1; remaining--) {
+      await tracks.last().getByTestId("track-more-btn").click();
+      await page.getByRole("button", { name: "Eliminar pista" }).click();
+      await expect(tracks).toHaveCount(remaining);
+    }
+
+    await page.getByTitle("Acercar pistas").click();
+    const scroll = page.locator(".arrangement-scroll");
+    await expect.poll(() => scroll.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+    const backdrop = page.locator(".arrangement-backdrop");
+    const sidebar = page.locator(".add-track-sidebar");
+    const scrollBox = (await scroll.boundingBox())!;
+    const sidebarBox = (await sidebar.boundingBox())!;
+    const laneBox = (await backdrop.boundingBox())!;
+    const viewportBottom = await scroll.evaluate(
+      (el) => el.getBoundingClientRect().top + el.clientHeight
+    );
+    expect(sidebarBox.x).toBeCloseTo(scrollBox.x, 0);
+    expect(sidebarBox.y + sidebarBox.height).toBeCloseTo(viewportBottom, 0);
+    expect(laneBox.y + laneBox.height).toBeCloseTo(viewportBottom, 0);
+
+    const lcdTime = page.getByTestId("lcd-time");
+    await expect(lcdTime).toHaveText("00:00.0");
+    await page.mouse.click(laneBox.x + laneBox.width / 2, viewportBottom - 5);
+    await expect(lcdTime).toHaveText("00:08.0");
+
+    const trackCanvas = tracks.first().locator("canvas.waveform-canvas");
+    const scanline = (canvas: HTMLCanvasElement, fromBottom: boolean) =>
+      Array.from(canvas.getContext("2d")!.getImageData(
+        0, fromBottom ? canvas.height - 2 : 1, canvas.width, 1
+      ).data)
+        .filter((_, channel) => channel % 4 === 0);
+    await expect.poll(async () => {
+      const pixels = await trackCanvas.evaluate(scanline, true);
+      const middle = Math.round(pixels.length / 2);
+      return Math.max(...pixels.slice(middle - 2, middle + 3));
+    }).toBeGreaterThan(180);
+    const trackPixels = await trackCanvas.evaluate(scanline, true);
+    expect(new Set(trackPixels).size).toBeGreaterThan(4);
+    for (const fromBottom of [false, true]) {
+      await expect.poll(async () => {
+        const pixels = await backdrop.evaluate(scanline, fromBottom);
+        return pixels.length === trackPixels.length &&
+          pixels.every((pixel, x) => Math.abs(pixel - trackPixels[x]) <= 1);
+      }).toBe(true);
+    }
+  });
+
   test("transport play, stop, rewind, and tempo adjustment work", async ({
     page,
   }) => {
@@ -162,6 +216,32 @@ test.describe("Core DAW interactions", () => {
     await expect(page.getByTestId("fx-reset-track-btn")).toBeHidden();
   });
 
+  test("previews only the active take's video and restores focus when closed", async ({ page }) => {
+    await page.goto("/?scenario=multitrack");
+    const track = page.getByTestId("track-row").first();
+    const badge = track.getByTestId("track-video-badge");
+    const modal = page.getByTestId("take-video-preview-modal");
+
+    await badge.click();
+    await expect(modal.getByRole("heading")).toHaveText("Violín I · Toma 2");
+    await expect(modal.getByText("Vista previa simulada")).toBeVisible();
+    await expect(modal).toContainText("1280×720");
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await expect(badge).toBeFocused();
+
+    await badge.click();
+    await modal.click({ position: { x: 8, y: 8 } });
+    await expect(modal).toHaveCount(0);
+
+    await badge.click();
+    await modal.getByRole("button", { name: "Cerrar" }).click();
+    await expect(modal).toHaveCount(0);
+
+    await track.getByRole("combobox", { name: "Toma activa de Violín I" }).selectOption("take-1-1");
+    await expect(badge).toHaveCount(0);
+  });
+
   test("export modal runs mock WAV mixdown and calibration applies latency", async ({
     page,
   }) => {
@@ -190,5 +270,87 @@ test.describe("Core DAW interactions", () => {
     await expect(page.getByTestId("calibration-apply-btn")).toBeVisible();
     await page.getByTestId("calibration-apply-btn").click();
     await expect(calModal).toBeHidden();
+  });
+
+  test("camera toggle shows live preview, records video take, and exports collage & individual MP4s", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=multitrack");
+
+    // Toggle camera ON -> live PiP preview appears
+    const camBtn = page.getByTestId("camera-toggle-btn");
+    await camBtn.click();
+    await expect(camBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("camera-preview")).toBeVisible();
+
+    // Open camera popover, switch device & toggle mirror
+    await page.getByTestId("camera-menu-btn").click();
+    await expect(page.getByTestId("camera-popover")).toBeVisible();
+    await page.getByTestId("camera-device-select").selectOption("mock-cam-back");
+    await page.getByTestId("camera-mirror-switch").click();
+    const framingGuide = page.getByRole("switch", { name: "Guía de encuadre" });
+    const framingMask = page.getByTestId("camera-framing-mask");
+    await expect(framingGuide).not.toBeChecked();
+    await expect(framingMask).toHaveCount(0);
+    await framingGuide.click();
+    await page.getByLabel("Formato").selectOption("4:5");
+    await page.getByLabel("Disposición").selectOption("horizontalSplit");
+    await expect(framingMask).toBeVisible();
+    await expect(framingMask).toHaveCSS("pointer-events", "none");
+
+    // Switch Track 1 to Take 1 (audio-only) -> 3 video tracks; switch back to Take 2 -> 4 video tracks
+    const track1Select = page
+      .getByTestId("track-row")
+      .first()
+      .getByTestId("track-take-select");
+    await track1Select.selectOption("take-1-1");
+    await expect(
+      page.getByTestId("track-row").first().getByTestId("track-video-badge")
+    ).toHaveCount(0);
+    await track1Select.selectOption("take-1-2");
+    await expect(
+      page.getByTestId("track-row").first().getByTestId("track-video-badge")
+    ).toBeVisible();
+
+    // Open Export Modal -> Montaje MP4 tab
+    await page.getByTestId("btn-export").click();
+    const exportModal = page.getByTestId("export-modal");
+    await exportModal.getByTestId("export-tab-collage").click();
+
+    await expect(exportModal.getByTestId("video-collage-preview")).toBeVisible();
+    await expect(exportModal.getByTestId("collage-preview-cell")).toHaveCount(4);
+    await expect(exportModal.getByTestId("video-collage-preview")).toHaveAttribute("data-aspect-ratio", "4:5");
+    await expect(exportModal.getByTestId("layout-preset-horizontalSplit")).toHaveClass(/\bactive\b/);
+
+    // Switch aspect ratio, layout preset, reorder tracks, enable burned labels
+    await exportModal.getByTestId("aspect-ratio-16:9").click();
+    await expect(exportModal.getByTestId("video-collage-preview")).toHaveAttribute(
+      "data-aspect-ratio",
+      "16:9"
+    );
+    await exportModal.getByTestId("layout-preset-verticalStack").click();
+    await exportModal.getByTestId("collage-move-down").first().click();
+    await expect(exportModal.getByTestId("collage-burned-label")).toHaveCount(0);
+    await exportModal.getByTestId("collage-labels-switch").click();
+    await expect(exportModal.getByTestId("collage-burned-label")).toHaveCount(4);
+
+    // Render mock collage MP4
+    await exportModal.getByTestId("export-video-collage-btn").click();
+    await expect(exportModal.getByTestId("export-done-card")).toContainText("1920×1080");
+
+    // Switch to Pistas individuales tab and export 4 MP4s + master WAV
+    await exportModal.getByTestId("export-tab-individual").click();
+    await expect(exportModal.getByTestId("individual-video-count")).toHaveText("4 clips MP4");
+    await exportModal.getByTestId("individual-audio-silent").click();
+    await exportModal.getByTestId("export-video-individual-btn").click();
+    await expect(exportModal.getByTestId("export-done-card")).toContainText("5 archivos sincronizados");
+
+    await page.reload();
+    await camBtn.click();
+    await page.getByTestId("camera-menu-btn").click();
+    await expect(framingGuide).toBeChecked();
+    await expect(framingMask).toBeVisible();
+    await expect(page.getByLabel("Formato")).toHaveValue("16:9");
+    await expect(page.getByLabel("Disposición")).toHaveValue("verticalStack");
   });
 });

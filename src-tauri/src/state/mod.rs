@@ -3,10 +3,19 @@ pub mod sync;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
+
+/// In-flight streaming video clip written incrementally to `takes/` while recording.
+pub struct PendingVideoCapture {
+    pub id: String,
+    pub path: PathBuf,
+    pub extension: String,
+    pub file: File,
+}
 
 use crate::audio::AudioConfig;
 use crate::audio::engine::AudioEngine;
@@ -92,11 +101,15 @@ pub struct AppStateInner {
     pub(crate) denoise_inflight: Mutex<HashSet<DenoiseKey>>,
     /// Signalled whenever passes leave `denoise_inflight`.
     pub(crate) denoise_done: Condvar,
-    /// Monotonic counter so an older sync never overrides the engine state of a newer one.
+    /// Monotonic id assigned before reading the project and its audio.
     pub(crate) sync_generation: AtomicU64,
+    /// Serializes engine snapshots and their processing events in generation order.
+    pub(crate) published_sync_generation: Mutex<u64>,
     pub engine: AudioEngine,
     /// Folder holding the in-app project library (one sub-folder per project).
     pub projects_root: PathBuf,
+    /// Active streaming video capture file (written chunk-by-chunk off the UI thread).
+    pub pending_video: Mutex<Option<PendingVideoCapture>>,
 }
 
 #[derive(Clone)]
@@ -140,8 +153,10 @@ impl AppState {
             denoise_inflight: Mutex::new(HashSet::new()),
             denoise_done: Condvar::new(),
             sync_generation: AtomicU64::new(0),
+            published_sync_generation: Mutex::new(0),
             engine,
             projects_root,
+            pending_video: Mutex::new(None),
         });
         Self(inner)
     }

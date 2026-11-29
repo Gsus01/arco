@@ -1,18 +1,20 @@
 import { useEffect, useRef } from "react";
 import type { ProjectSettingsPatch, TrackPatch } from "../api";
 import type { FxPanelMode } from "../components/fx/fxHelpers";
+import type { OpenPopover } from "../components/TopBar";
 import type { Project } from "../types";
 
 export interface KeyboardShortcutsConfig {
   showCalibration: boolean;
   showExport: boolean;
+  showTakeVideoPreview: boolean;
   showShortcuts: boolean;
   setShowShortcuts: React.Dispatch<React.SetStateAction<boolean>>;
   fxTarget: "global" | string | null;
   setFxTarget: React.Dispatch<React.SetStateAction<"global" | string | null>>;
   lastFxTargetRef: React.RefObject<"global" | string>;
   fxPanelMode: FxPanelMode;
-  openPopover: "metronome" | "audio" | null;
+  openPopover: OpenPopover;
   closePopovers: () => void;
   isRecordingSession: boolean;
   project: Project | null;
@@ -41,6 +43,7 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const c = configRef.current;
+      if (c.showTakeVideoPreview) return;
 
       // Global UI scale shortcuts (Ctrl + +, Ctrl + -, Ctrl + 0)
       if (e.ctrlKey && !e.altKey) {

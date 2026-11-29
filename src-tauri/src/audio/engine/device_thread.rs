@@ -72,6 +72,7 @@ fn open_streams(
         let mut prod = prod;
         let shared_mode = Arc::clone(shared);
         let shared_cb = Arc::clone(shared);
+        let shared_lost = Arc::clone(shared);
         match start_wasapi_capture(
             cfg.input_device_id.clone(),
             cfg.raw_input_mode,
@@ -93,6 +94,10 @@ fn open_streams(
                 {
                     let _ = prod.push_slice(samples_48k);
                 }
+            },
+            move || {
+                shared_lost.input_active.store(false, Ordering::Release);
+                shared_lost.streams_lost.store(true, Ordering::Release);
             },
         ) {
             Ok(stream) => {
@@ -165,6 +170,8 @@ pub(crate) fn spawn_device_thread(shared: Arc<EngineShared>) -> Sender<DeviceThr
                             )
                         {
                             eprintln!("[Arco] Reconnecting audio streams failed: {e}");
+                            // Keep retrying on the next poll until the OS finishes device handover.
+                            shared.streams_lost.store(true, Ordering::Release);
                         }
                         continue;
                     }

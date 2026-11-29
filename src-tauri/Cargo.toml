@@ -1,6 +1,6 @@
 [package]
 name = "arco"
-version = "0.2.0"
+version = "0.3.0"
 description = "Minimalist native multitrack audio recorder built for acoustic violin overdubbing"
 authors = ["Arco"]
 edition = "2024"
@@ -27,6 +27,7 @@ uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 thiserror = "2"
 dirs = "7"
+percent-encoding = "2"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"

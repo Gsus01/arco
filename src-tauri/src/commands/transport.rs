@@ -10,8 +10,11 @@ use crate::state::{AppState, project_for_ui};
 pub async fn transport_play(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let inner = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
-        inner.sync_engine(None, Some(&app));
+        let finish = inner.prepare_engine_sync(None, Some(&app), true);
         inner.engine.play();
+        if let Some(finish) = finish {
+            tauri::async_runtime::spawn_blocking(move || finish(&inner, Some(&app)));
+        }
     })
     .await
     .map_err(|e| AppError::BackgroundTask(e.to_string()))
@@ -98,16 +101,13 @@ pub async fn transport_stop_record(
             }
             p.clone()
         };
+        if let Some(finish) = inner.prepare_engine_sync(None, Some(&app), true) {
+            tauri::async_runtime::spawn_blocking(move || finish(&inner, Some(&app)));
+        }
         Ok::<Project, AppError>(updated)
     })
     .await
     .map_err(|e| AppError::BackgroundTask(e.to_string()))??;
-
-    let inner_bg = Arc::clone(&state.0);
-    let app_bg = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.sync_engine(None, Some(&app_bg));
-    });
 
     Ok(project_for_ui(&updated))
 }

@@ -137,6 +137,7 @@
 
 .arrangement-content {
   min-width: 100%;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -207,29 +208,35 @@
 .arrangement-area {
   display: flex;
   flex-direction: column;
+  flex: 1 0 auto;
   background: var(--bg-canvas);
 }
 
-/* Docked Add Track Row (below tracks) */
 .add-track-row {
+  position: relative;
   display: flex;
-  height: 38px;
-  flex-shrink: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  flex: 1 0 auto;
 }
 
-.add-track-dock-btn {
+.add-track-sidebar {
   position: sticky;
   left: 0;
   z-index: 10;
   width: var(--header-width);
   flex-shrink: 0;
+  border-right: 1px solid var(--border-seam);
+  background: var(--bg-header);
+}
+
+.add-track-dock-btn {
+  width: 100%;
+  height: 38px;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 0 14px;
   border: none;
-  border-right: 1px solid var(--border-seam);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   background: #1d1d20;
   color: var(--text-secondary);
   font-size: 12px;
@@ -243,9 +250,12 @@
   color: var(--text);
 }
 
-.add-track-spacer {
-  flex: 1 0 auto;
-  background: var(--bg-canvas);
+.arrangement-backdrop {
+  position: absolute;
+  top: 0;
+  left: var(--header-width);
+  height: 100%;
+  cursor: pointer;
 }
 
 /* Bottom Status Bar + Studio View Strip */
@@ -273,6 +283,19 @@
 .status-toast {
   color: #e4e4e7;
   font-weight: 500;
+}
+
+.status-processing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e4e4e7;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.status-processing:empty {
+  position: absolute;
 }
 
 .status-view-strip {

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ArcoApi } from "../api";
 import type {
@@ -11,9 +11,15 @@ import type {
   Project,
   ProjectEntry,
   TelemetrySnapshot,
+  VideoExportSummary,
   WorkspaceState,
 } from "../types";
-import { pickExportWavPath, pickProjectDirectory } from "./dialogs";
+import {
+  pickExportDirectory,
+  pickExportVideoPath,
+  pickExportWavPath,
+  pickProjectDirectory,
+} from "./dialogs";
 
 export const tauriBackend: ArcoApi = {
   getWorkspaceState: () => invoke<WorkspaceState>("get_workspace_state"),
@@ -57,14 +63,50 @@ export const tauriBackend: ArcoApi = {
     invoke<CalibrationResult>("run_latency_calibration"),
   exportProjectWav: (outputPath, normalize) =>
     invoke<ExportSummary>("export_project_wav", { outputPath, normalize }),
+  exportVideoCollage: (outputPath, settings) =>
+    invoke<VideoExportSummary>("export_video_collage", { outputPath, settings }),
+  exportVideoIndividual: (outputDir, settings) =>
+    invoke<VideoExportSummary>("export_video_individual", { outputDir, settings }),
   revealInExplorer: (path) => invoke<void>("reveal_in_explorer", { path }),
+  getTakeVideoUrl: (fileName) => convertFileSrc(fileName, "arco-media"),
+  getTakeAudioUrl: (fileName) => convertFileSrc(fileName, "arco-media"),
+
+  beginVideoCapture: (extension) =>
+    invoke<string>("begin_video_capture", { extension }),
+  appendVideoChunk: (captureId, chunk) =>
+    invoke<void>("append_video_chunk", chunk, {
+      headers: { "x-capture-id": captureId },
+    }),
+  finishVideoCapture: (params) =>
+    invoke<Project>("finish_video_capture", {
+      captureId: params.captureId,
+      trackId: params.trackId,
+      takeId: params.takeId,
+      videoStartOffsetMs: params.videoStartOffsetMs,
+      width: params.width,
+      height: params.height,
+      mirrored: params.mirrored,
+    }),
+  discardVideoCapture: (captureId) =>
+    invoke<void>("discard_video_capture", { captureId }),
+  setTakeVideoSyncOffset: (trackId, takeId, offsetMs, applyToAll = false) =>
+    invoke<Project>("set_take_video_sync_offset", {
+      trackId,
+      takeId,
+      offsetMs,
+      applyToAll,
+    }),
 
   requestMicrophonePermission: () => invoke<boolean>("request_microphone_permission"),
+  requestCameraPermission: () => invoke<boolean>("request_camera_permission"),
   shareFile: (path) => invoke<void>("share_file", { path }),
-  saveToDownloads: (path) => invoke<string>("save_to_downloads", { path }),
+  saveToDownloads: (path, subDir) =>
+    invoke<string>("save_to_downloads", { path, subDir: subDir ?? null }),
 
   pickProjectDirectory,
   pickExportWavPath,
+  pickExportVideoPath,
+  pickExportDirectory,
 
   onTelemetry: (cb) =>
     listen<TelemetrySnapshot>("arco:telemetry", (ev) => cb(ev.payload)),

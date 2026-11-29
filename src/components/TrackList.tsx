@@ -4,6 +4,7 @@ import type { TrackPatch } from "../api";
 import type { SavingTakeState } from "../hooks/useTelemetry";
 import type { Project, TelemetrySnapshot } from "../types";
 import { TRACK_COLORS } from "../utils/format";
+import { TimelineBackdrop } from "./TimelineBackdrop";
 import { TimelineRuler } from "./TimelineRuler";
 import { TrackRow } from "./TrackRow";
 
@@ -27,6 +28,7 @@ interface TrackListProps {
   onResetZoom: () => void;
   onSelectTrack: (trackId: string) => void;
   onOpenTrackFx: (trackId: string) => void;
+  onOpenTakeVideo: (trackId: string) => void;
   onToggleTrackFxBypass: (trackId: string) => void;
   onRecordToggle: (trackId: string) => void;
   onUpdateTrack: (trackId: string, patch: TrackPatch) => void;
@@ -54,6 +56,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   onResetZoom,
   onSelectTrack,
   onOpenTrackFx,
+  onOpenTakeVideo,
   onToggleTrackFxBypass,
   onRecordToggle,
   onUpdateTrack,
@@ -151,6 +154,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   beatsPerBar={project.beatsPerBar}
                   onSelect={onSelectTrack}
                   onOpenTrackFx={onOpenTrackFx}
+                  onOpenTakeVideo={onOpenTakeVideo}
                   onToggleTrackFxBypass={onToggleTrackFxBypass}
                   onRecordToggle={onRecordToggle}
                   onUpdate={onUpdateTrack}
@@ -161,21 +165,27 @@ export const TrackList: React.FC<TrackListProps> = ({
               );
             })}
 
-            {/* Natural docked Add Track row right below the tracks */}
             <div className="add-track-row">
-              <button
-                className="add-track-dock-btn"
-                data-testid="add-track-btn"
-                onClick={onAddTrack}
-                disabled={isRecordingSession}
-                title="Añadir pista (N)"
-              >
-                <Plus size={14} />
-                <span>Añadir pista</span>
-              </button>
-              <div
-                className="add-track-spacer"
-                style={{ width: laneWidthPx, minWidth: laneWidthPx }}
+              <div className="add-track-sidebar">
+                <button
+                  className="add-track-dock-btn"
+                  data-testid="add-track-btn"
+                  onClick={onAddTrack}
+                  disabled={isRecordingSession}
+                  title="Añadir pista (N)"
+                >
+                  <Plus size={14} />
+                  <span>Añadir pista</span>
+                </button>
+              </div>
+              <TimelineBackdrop
+                laneWidthPx={laneWidthPx}
+                visibleDuration={visibleDuration}
+                playheadSecs={telemetry.playheadSecs}
+                bpm={project.bpm}
+                beatsPerBar={project.beatsPerBar}
+                isRecording={isRecordingSession}
+                onSeek={onSeek}
               />
             </div>
           </main>

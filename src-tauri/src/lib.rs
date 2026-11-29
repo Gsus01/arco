@@ -4,6 +4,7 @@ pub mod error;
 pub mod metronome;
 pub mod project;
 pub mod state;
+pub mod video;
 
 use state::AppState;
 use std::path::PathBuf;
@@ -49,6 +50,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(commands::mobile::init())
+        .register_asynchronous_uri_scheme_protocol("arco-media", video::preview::serve)
         .on_window_event(handle_window_event)
         .setup(|app| {
             app.manage(AppState::with_projects_root(projects_root(app.handle())));
@@ -110,12 +112,20 @@ pub fn run() {
             commands::transport::get_telemetry,
             commands::audio::run_latency_calibration,
             commands::export::export_project_wav,
+            commands::export::export_video_collage,
+            commands::export::export_video_individual,
+            commands::video::begin_video_capture,
+            commands::video::append_video_chunk,
+            commands::video::finish_video_capture,
+            commands::video::discard_video_capture,
+            commands::video::set_take_video_sync_offset,
             commands::project::reveal_in_explorer,
             commands::project::list_library_projects,
             commands::project::create_library_project,
             commands::project::rename_library_project,
             commands::project::delete_library_project,
             commands::mobile::request_microphone_permission,
+            commands::mobile::request_camera_permission,
             commands::mobile::share_file,
             commands::mobile::save_to_downloads,
         ])

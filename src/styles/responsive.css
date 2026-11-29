@@ -224,6 +224,11 @@ input {
     height: 44px;
   }
 
+  .track-video-badge {
+    width: 44px;
+    height: 44px;
+  }
+
   .take-pill-select,
   .popover-select,
   .popover-action-btn,
@@ -279,7 +284,7 @@ input {
     height: 36px;
   }
 
-  .add-track-row {
+  .add-track-dock-btn {
     height: 52px;
   }
 
@@ -389,6 +394,22 @@ input {
 
 /* --- Phone portrait: two-row transport (big buttons at the very bottom) --- */
 @media (max-width: 640px) {
+  .statusbar:has(.status-processing:not(:empty)) {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .statusbar:has(.status-processing:not(:empty)) .status-left {
+    flex: 1;
+  }
+
+  .status-processing:not(:empty) {
+    flex-basis: 100%;
+    order: 1;
+    min-height: 24px;
+  }
+
   .cb-center .transport-group {
     order: 2;
     flex: 1 1 100%;
@@ -416,10 +437,50 @@ input {
   }
 
   .mini-vu-bar {
-    width: 40px;
+    width: 34px;
+  }
+
+  .cb-right {
+    gap: 5px;
+  }
+
+  .cb-left {
+    gap: 6px;
+  }
+
+  .camera-split .metro-caret {
+    min-width: 28px;
+  }
+
+  .camera-pip-card {
+    --camera-pip-default-width: 156px;
+    right: 10px;
+    bottom: 10px;
   }
 
   .status-path {
     font-size: 10.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  .export-tab-btn,
+  .export-choice-pill {
+    min-height: 44px;
+  }
+
+  .camera-pip-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .camera-pip-resize {
+    width: 44px;
+    height: 44px;
+  }
+
+  .color-swatch {
+    width: 28px;
+    height: 28px;
   }
 }
