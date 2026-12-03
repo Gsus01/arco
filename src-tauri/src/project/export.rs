@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::audio::denoise::denoise_audio;
+use crate::audio::denoise::restore_audio;
 use crate::audio::fx::chain::{MasterFxParams, MixChain, MixTrack};
-use crate::audio::soft_limit;
+use crate::audio::{cubic_hermite, soft_limit};
 use crate::error::{AppError, AppResult};
 use crate::project::model::{
     ExportSummary, Project, Track, effective_denoise, project_master_fx, track_to_mix_track,
@@ -36,23 +36,33 @@ where
         ));
     }
 
-    let tail_samples = if MixChain::needs_reverb_tail(tracks, any_solo, master_fx) {
-        (sample_rate as f32 * 2.5) as usize
+    let has_tail = MixChain::needs_reverb_tail(tracks, any_solo, master_fx);
+    let max_tail_samples = if has_tail {
+        (sample_rate as f32 * 6.0) as usize
     } else {
         0
     };
-    let total_len = max_end + tail_samples;
+    let min_tail_samples = if has_tail {
+        (sample_rate as f32 * 1.0).min(max_tail_samples as f32) as usize
+    } else {
+        0
+    };
+    let max_total = max_end + max_tail_samples;
 
     let mut chain = MixChain::new(sample_rate);
     chain.sync_tracks(tracks);
 
-    let mut left = Vec::with_capacity(total_len);
-    let mut right = Vec::with_capacity(total_len);
+    let mut left = Vec::with_capacity(max_end + min_tail_samples);
+    let mut right = Vec::with_capacity(max_end + min_tail_samples);
     let mut track_gr = 0.0_f32;
     let mut master_gr = 0.0_f32;
-    let step_notify = (total_len / 12).max(1);
+    let est_total = max_end + (sample_rate as usize * 2).min(max_tail_samples);
+    let step_notify = (est_total / 12).max(1);
+    let mut quiet_run = 0usize;
+    const QUIET_STOP_SAMPLES: usize = 4096;
+    const QUIET_THRESH: f32 = 1.5e-5; // ~-96.5 dBFS (silent even in 16/24-bit WAV)
 
-    for pos in 0..total_len {
+    for pos in 0..max_total {
         let (l, r) = chain.process_frame(
             pos as i64,
             tracks,
@@ -64,13 +74,107 @@ where
         );
         left.push(l);
         right.push(r);
+
+        if pos >= max_end {
+            if l.abs().max(r.abs()) < QUIET_THRESH {
+                quiet_run += 1;
+            } else {
+                quiet_run = 0;
+            }
+            if pos >= max_end + min_tail_samples && quiet_run >= QUIET_STOP_SAMPLES {
+                break;
+            }
+        }
+
         if pos > 0 && pos % step_notify == 0 {
-            let frac = pos as f32 / total_len as f32;
+            let frac = (pos as f32 / est_total.max(1) as f32).min(1.0);
             on_progress(0.55 + frac * 0.30, "Mezclando y aplicando efectos...");
         }
     }
 
     Ok((left, right))
+}
+
+/// Estimates 4x oversampled true peak using cubic Hermite interpolation to catch inter-sample
+/// DAC / AAC encoder overshoots.
+fn channel_true_peak(samples: &[f32]) -> f32 {
+    let mut peak = 0.0_f32;
+    let n = samples.len();
+    for i in 0..n {
+        let y1 = samples[i];
+        peak = peak.max(y1.abs());
+        if i + 1 < n {
+            let y0 = if i > 0 { samples[i - 1] } else { y1 };
+            let y2 = samples[i + 1];
+            let y3 = if i + 2 < n { samples[i + 2] } else { y2 };
+            for t in [0.25_f32, 0.50, 0.75] {
+                peak = peak.max(cubic_hermite(y0, y1, y2, y3, t).abs());
+            }
+        }
+    }
+    peak
+}
+
+fn finalize_and_write_stereo_wav(
+    output_path: &Path,
+    left: &mut [f32],
+    right: &mut [f32],
+    sample_rate: u32,
+    normalize: bool,
+    has_tail: bool,
+    tracks_included: usize,
+) -> AppResult<ExportSummary> {
+    let total_len = left.len();
+    // Apply a smooth 15 ms cosine fade-out on exported WAVs so long reverb tails never end abruptly.
+    let tail_fade = ((sample_rate as f32 * 0.015) as usize).min(total_len);
+    if has_tail && tail_fade > 0 {
+        let start = total_len - tail_fade;
+        for i in 0..tail_fade {
+            let g =
+                0.5 * (1.0 + (std::f32::consts::PI * (i as f32 + 0.5) / tail_fade as f32).cos());
+            left[start + i] *= g;
+            right[start + i] *= g;
+        }
+    }
+    let mut sample_peak = 0.0_f32;
+    for (&l, &r) in left.iter().zip(right.iter()) {
+        sample_peak = sample_peak.max(l.abs()).max(r.abs());
+    }
+
+    let mut final_peak = sample_peak;
+    if normalize && sample_peak > 1e-6 {
+        let true_peak = channel_true_peak(left).max(channel_true_peak(right));
+        // Normalize to -1.0 dBTP (~0.89125) to preserve full DAC/AAC inter-sample headroom
+        let target = 0.89125_f32;
+        let scale = target / true_peak.max(sample_peak);
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            *l *= scale;
+            *r *= scale;
+        }
+        final_peak = target;
+    } else if sample_peak > 0.95 {
+        let mut new_peak = 0.0_f32;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            *l = soft_limit(*l);
+            *r = soft_limit(*r);
+            new_peak = new_peak.max(l.abs()).max(r.abs());
+        }
+        final_peak = new_peak;
+    }
+
+    write_wav_i24_stereo(output_path, left, right, sample_rate)?;
+    let peak_db = if final_peak > 1e-6 {
+        20.0 * final_peak.log10()
+    } else {
+        -120.0
+    };
+
+    Ok(ExportSummary {
+        output_path: output_path.to_string_lossy().to_string(),
+        duration_secs: total_len as f64 / sample_rate as f64,
+        peak_db,
+        tracks_included,
+    })
 }
 
 pub fn export_mixdown(
@@ -172,7 +276,7 @@ where
         } else {
             let raw_samples = read_wav_mono(&wav_path, sr)?;
             let processed = if let Some(dn_settings) = eff_denoise {
-                denoise_audio(&raw_samples, sr, dn_settings)
+                restore_audio(&raw_samples, sr, dn_settings)
             } else {
                 raw_samples
             };
@@ -184,53 +288,26 @@ where
 
     on_progress(0.55, "Mezclando pistas...");
     let master_fx = project_master_fx(project);
+    let has_tail = MixChain::needs_reverb_tail(&mix_tracks, any_solo, &master_fx);
     let (mut left, mut right) = render_mixdown_buffers(&mix_tracks, &master_fx, sr, &on_progress)?;
-    let total_len = left.len();
 
     on_progress(0.88, "Ajustando nivel final...");
-    let mut peak = 0.0_f32;
-    for (&l, &r) in left.iter().zip(right.iter()) {
-        peak = peak.max(l.abs()).max(r.abs());
-    }
-
-    if normalize && peak > 1e-6 {
-        // Normalize peak to -1.0 dBFS (~0.891)
-        let target = 0.89125_f32;
-        let scale = target / peak;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l *= scale;
-            *r *= scale;
-        }
-        peak = target;
-    } else if peak > 1.0 {
-        let mut new_peak = 0.0_f32;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l = soft_limit(*l);
-            *r = soft_limit(*r);
-            new_peak = new_peak.max(l.abs()).max(r.abs());
-        }
-        peak = new_peak;
-    }
-
     on_progress(0.94, "Guardando WAV de 24 bits...");
-    write_wav_i24_stereo(output_path, &left, &right, sr)?;
-    let peak_db = if peak > 1e-6 {
-        20.0 * peak.log10()
-    } else {
-        -120.0
-    };
+    let summary = finalize_and_write_stereo_wav(
+        output_path,
+        &mut left,
+        &mut right,
+        sr,
+        normalize,
+        has_tail,
+        mix_tracks.len(),
+    )?;
 
     on_progress(1.0, "Exportación completada");
-
-    Ok(ExportSummary {
-        output_path: output_path.to_string_lossy().to_string(),
-        duration_secs: total_len as f64 / sr as f64,
-        peak_db,
-        tracks_included: mix_tracks.len(),
-    })
+    Ok(summary)
 }
 
-/// Renders a single track's active take through the exact same `MixChain` + denoise pipeline
+/// Renders a single track's active take through the exact same `MixChain` + restoration pipeline
 /// as the master mixdown, aligned from `t = 0` (applying `track.offset_ms`), for individual
 /// video stem export.
 pub fn export_single_track_wav(
@@ -257,7 +334,7 @@ pub fn export_single_track_wav(
         let wav_path = takes_dir(project_dir).join(&take.file_name);
         let raw_samples = read_wav_mono(&wav_path, sr)?;
         let processed = if let Some(dn_settings) = effective_denoise(track, project) {
-            denoise_audio(&raw_samples, sr, dn_settings)
+            restore_audio(&raw_samples, sr, dn_settings)
         } else {
             raw_samples
         };
@@ -269,44 +346,18 @@ pub fn export_single_track_wav(
     mix_track.solo = false;
     let tracks = [mix_track];
     let master_fx = project_master_fx(project);
+    let has_tail = MixChain::needs_reverb_tail(&tracks, false, &master_fx);
     let (mut left, mut right) = render_mixdown_buffers(&tracks, &master_fx, sr, |_, _| {})?;
-    let total_len = left.len();
 
-    let mut peak = 0.0_f32;
-    for (&l, &r) in left.iter().zip(right.iter()) {
-        peak = peak.max(l.abs()).max(r.abs());
-    }
-    if normalize && peak > 1e-6 {
-        let target = 0.89125_f32;
-        let scale = target / peak;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l *= scale;
-            *r *= scale;
-        }
-        peak = target;
-    } else if peak > 1.0 {
-        let mut new_peak = 0.0_f32;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l = soft_limit(*l);
-            *r = soft_limit(*r);
-            new_peak = new_peak.max(l.abs()).max(r.abs());
-        }
-        peak = new_peak;
-    }
-
-    write_wav_i24_stereo(output_path, &left, &right, sr)?;
-    let peak_db = if peak > 1e-6 {
-        20.0 * peak.log10()
-    } else {
-        -120.0
-    };
-
-    Ok(ExportSummary {
-        output_path: output_path.to_string_lossy().to_string(),
-        duration_secs: total_len as f64 / sr as f64,
-        peak_db,
-        tracks_included: 1,
-    })
+    finalize_and_write_stereo_wav(
+        output_path,
+        &mut left,
+        &mut right,
+        sr,
+        normalize,
+        has_tail,
+        1,
+    )
 }
 
 #[cfg(test)]
@@ -356,6 +407,8 @@ mod tests {
                 video_width: None,
                 video_height: None,
                 video_mirrored: false,
+                peak_db: None,
+                clipped_samples: 0,
             });
             track.active_take_id = Some(take_id);
         }
@@ -369,7 +422,7 @@ mod tests {
         let raw0 = read_wav_mono(&takes_dir(&dir).join("take_0.wav"), PROJECT_SAMPLE_RATE).unwrap();
         ready.insert(
             "take-0".to_string(),
-            Arc::new(denoise_audio(
+            Arc::new(restore_audio(
                 &raw0,
                 PROJECT_SAMPLE_RATE,
                 &project.tracks[0].fx.denoise,
@@ -462,6 +515,8 @@ mod tests {
                 video_width: None,
                 video_height: None,
                 video_mirrored: false,
+                peak_db: None,
+                clipped_samples: 0,
             });
             track.active_take_id = Some(take_id.clone());
             ready.insert(take_id, Arc::clone(&arc));

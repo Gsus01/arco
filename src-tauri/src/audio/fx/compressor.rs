@@ -20,15 +20,54 @@ impl Default for CompressorSettings {
     }
 }
 
+/// 1st-order high-pass filter (~120 Hz) for the compressor sidechain so low thumps
+/// never pump the violin's upper register.
+#[derive(Debug, Clone)]
+struct SidechainHp {
+    r: f32,
+    prev_x: f32,
+    prev_y: f32,
+}
+
+impl SidechainHp {
+    fn new(sample_rate: u32, cutoff_hz: f32) -> Self {
+        let sr = sample_rate.max(8000) as f32;
+        let r = (-std::f32::consts::TAU * cutoff_hz / sr).exp();
+        Self {
+            r,
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = 0.5 * (1.0 + self.r) * (x - self.prev_x) + self.r * self.prev_y;
+        self.prev_x = x;
+        self.prev_y = if y.abs() < 1e-20 { 0.0 } else { y };
+        self.prev_y
+    }
+
+    fn reset(&mut self) {
+        self.prev_x = 0.0;
+        self.prev_y = 0.0;
+    }
+}
+
 /// Smooth soft-knee musical compressor tuned for acoustic strings & piano.
-/// Uses a linear-domain envelope follower (18 ms attack, 140 ms release) to avoid
-/// zero-crossing harmonic distortion on sustained acoustic notes.
+/// Uses a 120 Hz sidechain HPF + hybrid RMS/peak envelope follower (18 ms attack,
+/// 140 ms release) to eliminate zero-crossing IMD and low-frequency pumping.
 #[derive(Debug, Clone)]
 pub struct SoftCompressor {
     attack_coeff: f32,
     release_coeff: f32,
+    rms_coeff: f32,
+    sc_hp_l: SidechainHp,
+    sc_hp_r: SidechainHp,
+    env_sq: f32,
     env_lin: f32,
     last_gr_db: f32,
+    was_enabled: bool,
 }
 
 impl SoftCompressor {
@@ -36,17 +75,27 @@ impl SoftCompressor {
         let sr = sample_rate.max(8000) as f32;
         let attack_coeff = (-1.0 / (0.018 * sr)).exp();
         let release_coeff = (-1.0 / (0.140 * sr)).exp();
+        let rms_coeff = (-1.0 / (0.010 * sr)).exp();
         Self {
             attack_coeff,
             release_coeff,
+            rms_coeff,
+            sc_hp_l: SidechainHp::new(sample_rate, 120.0),
+            sc_hp_r: SidechainHp::new(sample_rate, 120.0),
+            env_sq: 0.0,
             env_lin: 0.0,
             last_gr_db: 0.0,
+            was_enabled: false,
         }
     }
 
     pub fn reset(&mut self) {
+        self.sc_hp_l.reset();
+        self.sc_hp_r.reset();
+        self.env_sq = 0.0;
         self.env_lin = 0.0;
         self.last_gr_db = 0.0;
+        self.was_enabled = false;
     }
 
     /// Last instantaneous gain reduction in positive dB (0.0 = no reduction).
@@ -69,14 +118,20 @@ impl SoftCompressor {
         let knee_db = 6.0_f32;
         let half_knee = knee_db * 0.5;
 
-        // Smooth envelope in linear amplitude domain so zero-crossings never pull the
-        // detector down to -100 dB and inject intermodulation harmonics.
-        let coeff = if detector_level > self.env_lin {
+        // Smooth hybrid RMS + peak detector suppresses 2f ripple on low G-string notes
+        // while catching sharp bow transients cleanly.
+        let next_sq = self.rms_coeff * self.env_sq
+            + (1.0 - self.rms_coeff) * (detector_level * detector_level);
+        self.env_sq = if next_sq < 1e-20 { 0.0 } else { next_sq };
+        let rms = self.env_sq.sqrt();
+        let hybrid = 0.72 * rms + 0.28 * detector_level;
+
+        let coeff = if hybrid > self.env_lin {
             self.attack_coeff
         } else {
             self.release_coeff
         };
-        let next_env = coeff * self.env_lin + (1.0 - coeff) * detector_level;
+        let next_env = coeff * self.env_lin + (1.0 - coeff) * hybrid;
         self.env_lin = if next_env < 1e-20 { 0.0 } else { next_env };
 
         let env_db = if self.env_lin > 1e-5 {
@@ -98,8 +153,9 @@ impl SoftCompressor {
 
         self.last_gr_db = gr_db.max(0.0);
 
-        // Gentle automatic makeup so toggling compressor doesn't drop perceived loudness
-        let auto_makeup_db = amt * 2.8;
+        // Level-aware auto makeup: ramps smoothly above -48 dBFS so silent hiss isn't boosted.
+        let gate = ((env_db + 48.0) / 14.0).clamp(0.0, 1.0);
+        let auto_makeup_db = amt * 2.4 * gate;
         let total_gain_db = -self.last_gr_db + auto_makeup_db + settings.makeup_db.clamp(-3.0, 6.0);
         10.0_f32.powf(total_gain_db / 20.0)
     }
@@ -107,14 +163,21 @@ impl SoftCompressor {
     #[inline]
     pub fn process(&mut self, sample: f32, settings: CompressorSettings) -> f32 {
         if !settings.enabled {
-            self.last_gr_db = 0.0;
+            if self.was_enabled {
+                self.reset();
+            }
             return sample;
         }
-        let lin_gain = self.compute_linear_gain(sample.abs(), settings);
-        (sample * lin_gain).clamp(-1.5, 1.5)
+        if !self.was_enabled {
+            self.reset();
+            self.was_enabled = true;
+        }
+        let sc = self.sc_hp_l.process(sample).abs();
+        let lin_gain = self.compute_linear_gain(sc, settings);
+        sample * lin_gain
     }
 
-    /// Stereo-linked compression: uses `max(|l|, |r|)` for a single shared detector so
+    /// Stereo-linked compression: uses `max(|l_hp|, |r_hp|)` for a single shared detector so
     /// panned instruments never shift or wobble the stereo image.
     #[inline]
     pub fn process_stereo(
@@ -124,14 +187,19 @@ impl SoftCompressor {
         settings: CompressorSettings,
     ) -> (f32, f32) {
         if !settings.enabled {
-            self.last_gr_db = 0.0;
+            if self.was_enabled {
+                self.reset();
+            }
             return (left, right);
         }
-        let lin_gain = self.compute_linear_gain(left.abs().max(right.abs()), settings);
-        (
-            (left * lin_gain).clamp(-1.5, 1.5),
-            (right * lin_gain).clamp(-1.5, 1.5),
-        )
+        if !self.was_enabled {
+            self.reset();
+            self.was_enabled = true;
+        }
+        let sc_l = self.sc_hp_l.process(left).abs();
+        let sc_r = self.sc_hp_r.process(right).abs();
+        let lin_gain = self.compute_linear_gain(sc_l.max(sc_r), settings);
+        (left * lin_gain, right * lin_gain)
     }
 }
 

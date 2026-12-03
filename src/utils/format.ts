@@ -21,3 +21,14 @@ export function formatSignedDb(v: number): string {
   const r = Math.round(v * 10) / 10;
   return `${r > 0 ? "+" : ""}${r.toFixed(1)} dB`;
 }
+
+export function linearToDb(v: number): number {
+  if (v <= 1e-3) return -60;
+  return Math.max(-60, Math.min(0, 20 * Math.log10(v)));
+}
+
+export function formatDbfs(v: number): string {
+  const db = linearToDb(v);
+  if (db <= -59.5) return "-∞ dB";
+  return `${db.toFixed(1)} dBFS`;
+}

@@ -103,7 +103,7 @@ pub fn start_wasapi_capture<F, L>(
     on_stream_lost: L,
 ) -> Result<WinCaptureStream>
 where
-    F: FnMut(f32, f32, bool, &[f32]) + Send + 'static,
+    F: FnMut(f32, f32, u32, &[f32]) + Send + 'static,
     L: Fn() + Send + 'static,
 {
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -303,6 +303,7 @@ where
                     let ch_clamped = in_ch.min(frame_f32.len());
                     let mut peak = 0.0_f32;
                     let mut sq_sum = 0.0_f32;
+                    let mut clip_hits = 0_u32;
                     out_48k.clear();
 
                     for f in 0..frames_read as usize {
@@ -311,18 +312,21 @@ where
                             frame_f32[c] = kind.decode(&raw_buf[base + c * sample_bytes..]);
                         }
 
-                        let mono = dc_blocker.process(extract_channel(&frame_f32[..ch_clamped], mode));
-                        let abs = mono.abs();
-                        if abs > peak {
-                            peak = abs;
+                        let raw_mono = extract_channel(&frame_f32[..ch_clamped], mode);
+                        let raw_abs = raw_mono.abs();
+                        if raw_abs >= 0.985 {
+                            clip_hits += 1;
                         }
-                        sq_sum += mono * mono;
+                        if raw_abs > peak {
+                            peak = raw_abs;
+                        }
+                        sq_sum += raw_mono * raw_mono;
+                        let mono = dc_blocker.process(raw_mono);
                         resampler.push_sample(mono, |s| out_48k.push(s));
                     }
 
                     let rms = (sq_sum / frames_read as f32).sqrt();
-                    let clipped = peak >= 0.98;
-                    on_samples(peak, rms, clipped, &out_48k);
+                    on_samples(peak, rms, clip_hits, &out_48k);
                 }
             }
 

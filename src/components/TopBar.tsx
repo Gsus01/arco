@@ -26,7 +26,7 @@ import type {
   Project,
   TelemetrySnapshot,
 } from "../types";
-import { formatTime } from "../utils/format";
+import { formatDbfs, formatTime } from "../utils/format";
 import { AudioSettingsPopover } from "./AudioSettingsPopover";
 import { CameraPopover } from "./CameraPopover";
 import { projectHasGlobalFx } from "./fx/fxHelpers";
@@ -187,6 +187,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   const meterPct = Math.min(
     100,
     Math.round(Math.pow(telemetry.inputPeak, 0.55) * 100)
+  );
+  const meterRmsPct = Math.min(
+    100,
+    Math.round(Math.pow(telemetry.inputRms, 0.55) * 100)
   );
   const beatDots = useMemo(
     () => Array.from({ length: project.beatsPerBar }, (_, i) => i + 1),
@@ -535,10 +539,22 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div
               className="mini-vu"
               onClick={() => void api.resetInputClip()}
-              title={`Entrada: ${activeInputName}`}
+              title={`Entrada: ${activeInputName} · Pico ${formatDbfs(
+                telemetry.inputPeak
+              )} · RMS ${formatDbfs(telemetry.inputRms)}${
+                telemetry.inputClipCount > 0
+                  ? ` · ${telemetry.inputClipCount} clics (clic para reiniciar)`
+                  : telemetry.inputClip
+                  ? " · Saturación (clic para reiniciar)"
+                  : ""
+              }`}
             >
               <Mic size={12} className="mini-vu-icon" />
               <div className="mini-vu-bar">
+                <div
+                  className="mini-vu-rms"
+                  style={{ width: `${meterRmsPct}%` }}
+                />
                 <div
                   className={`mini-vu-fill ${
                     meterPct > 90 ? "hot" : meterPct > 72 ? "warm" : ""
@@ -576,10 +592,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               audioConfig={audioConfig}
               devices={devices}
               latencyCompensationMs={project.latencyCompensationMs}
+              inputPeak={telemetry.inputPeak}
+              inputRms={telemetry.inputRms}
+              inputClip={telemetry.inputClip}
+              inputClipCount={telemetry.inputClipCount}
               isRecordingSession={isRecordingSession}
               onRefreshDevices={onRefreshDevices}
               onAudioConfigChange={onAudioConfigChange}
               onUpdateProject={onUpdateProject}
+              onResetInputClip={() => void api.resetInputClip()}
               onOpenCalibration={() => {
                 setOpenPopover(null);
                 onOpenCalibration();

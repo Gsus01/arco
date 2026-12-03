@@ -10,6 +10,7 @@ interface FxModuleCardProps {
   defaultOpen?: boolean;
   bypassed?: boolean;
   testId?: string;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -22,6 +23,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
   defaultOpen = true,
   bypassed = false,
   testId,
+  footer,
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
@@ -80,9 +82,19 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
       </div>
 
       {open && (
-        <fieldset className={`fx-card-body ${bodyLocked ? "locked" : ""}`} disabled={bodyLocked}>
-          {children}
-        </fieldset>
+        <>
+          <fieldset className={`fx-card-body ${bodyLocked ? "locked" : ""}`} disabled={bodyLocked}>
+            {children}
+          </fieldset>
+          {footer && (
+            <fieldset
+              className={`fx-card-footer ${bypassed ? "locked" : ""}`}
+              disabled={bypassed}
+            >
+              {footer}
+            </fieldset>
+          )}
+        </>
       )}
     </section>
   );

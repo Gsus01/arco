@@ -252,6 +252,9 @@ button:disabled {
 
 .audio-popover {
   width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
 }
 
 .track-popover {

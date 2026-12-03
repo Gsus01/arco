@@ -319,16 +319,8 @@ impl MixChain {
         }
 
         let (proc_global_l, proc_global_r) = if !master_fx.bypass {
-            let (mut l, mut r) =
-                if master_fx.reverb.enabled && master_fx.reverb.mix > REVERB_ACTIVE_THRESHOLD {
-                    let (wl, wr) =
-                        self.reverb
-                            .process_wet_only(global_l, global_r, master_fx.reverb);
-                    mix_wet_reverb(global_l, global_r, wl, wr, master_fx.reverb.mix)
-                } else {
-                    (global_l, global_r)
-                };
-
+            let (mut l, mut r) = (global_l, global_r);
+            // Match per-track custom chain order: EQ -> Compressor -> Reverb (avoids pumping reverb tails).
             if master_fx.eq.enabled {
                 l = self.master_eq_l.process(l, master_fx.eq);
                 r = self.master_eq_r.process(r, master_fx.eq);
@@ -336,6 +328,10 @@ impl MixChain {
             if master_fx.compressor.enabled {
                 (l, r) = self.master_comp.process_stereo(l, r, master_fx.compressor);
                 *out_master_gr = out_master_gr.max(self.master_comp.last_gain_reduction_db());
+            }
+            if master_fx.reverb.enabled && master_fx.reverb.mix > REVERB_ACTIVE_THRESHOLD {
+                let (wl, wr) = self.reverb.process_wet_only(l, r, master_fx.reverb);
+                (l, r) = mix_wet_reverb(l, r, wl, wr, master_fx.reverb.mix);
             }
             (l, r)
         } else {
@@ -376,6 +372,7 @@ mod tests {
                 low_db: 2.0,
                 mid_db: 0.0,
                 high_db: 0.0,
+                deharsh: 0.0,
             },
             compressor: CompressorSettings::default(),
             samples,

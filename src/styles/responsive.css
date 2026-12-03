@@ -241,6 +241,23 @@ input {
     min-height: 44px;
   }
 
+  .btn-calibrate-full,
+  .btn-clear-profile,
+  .btn-cancel-capture,
+  .clip-reset-pill,
+  .preset-chip,
+  .btn-save-take,
+  .btn-discard-take {
+    min-height: 44px;
+  }
+
+  .fx-master-power,
+  .fx-power-btn,
+  .fx-reset-track-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
   .switch-pill,
   .tap-btn {
     min-width: 56px;

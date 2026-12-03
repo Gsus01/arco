@@ -38,6 +38,12 @@ pub struct Take {
     pub video_height: Option<u32>,
     #[serde(default)]
     pub video_mirrored: bool,
+    /// Peak input level in dBFS measured on save.
+    #[serde(default)]
+    pub peak_db: Option<f32>,
+    /// Number of clipped samples detected in the raw take on save.
+    #[serde(default)]
+    pub clipped_samples: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,7 +153,8 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     (angle.cos(), angle.sin())
 }
 
-/// Resolves the effective denoise settings for `track` (returns `None` when bypassed or disabled).
+/// Resolves the effective restoration (denoise and/or de-clip) settings for `track`
+/// (returns `None` when bypassed or both are disabled).
 pub fn effective_denoise<'a>(
     track: &'a Track,
     project: &'a Project,
@@ -156,8 +163,8 @@ pub fn effective_denoise<'a>(
         return None;
     }
     if track.fx.use_custom {
-        track.fx.denoise.enabled.then_some(&track.fx.denoise)
-    } else if !project.fx_bypass && project.denoise.enabled {
+        (track.fx.denoise.enabled || track.fx.denoise.declip_enabled).then_some(&track.fx.denoise)
+    } else if !project.fx_bypass && (project.denoise.enabled || project.denoise.declip_enabled) {
         Some(&project.denoise)
     } else {
         None
@@ -217,6 +224,7 @@ pub fn clamp_eq(eq: EqSettings) -> EqSettings {
         low_db: eq.low_db.clamp(-6.0, 6.0),
         mid_db: eq.mid_db.clamp(-6.0, 6.0),
         high_db: eq.high_db.clamp(-6.0, 6.0),
+        deharsh: eq.deharsh.clamp(0.0, 1.0),
     }
 }
 
@@ -293,6 +301,8 @@ mod tests {
             video_width: Some(1280),
             video_height: Some(720),
             video_mirrored: true,
+            peak_db: None,
+            clipped_samples: 0,
         };
         let value = serde_json::to_value(&take).expect("serialize Take");
         assert_eq!(value["videoFileName"], "take_video_1234.mp4");

@@ -207,6 +207,12 @@ pub async fn update_project_settings(
             if let Some(hp) = dn.high_pass_enabled {
                 p.denoise.high_pass_enabled = hp;
             }
+            if let Some(declip_en) = dn.declip_enabled {
+                p.denoise.declip_enabled = declip_en;
+            }
+            if let Some(declip_str) = dn.declip_strength {
+                p.denoise.declip_strength = declip_str.clamp(0.0, 1.0);
+            }
         }
         p.clone()
     };

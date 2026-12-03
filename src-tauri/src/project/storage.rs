@@ -134,14 +134,29 @@ pub fn write_wav_i24_stereo(
         AppError::Export(format!("No se pudo crear el WAV {}: {e}", path.display()))
     })?;
     let scale = 8_388_607.0_f32; // 2^23 - 1
+    // Deterministic per-export 1-LSB TPDF dither prevents quantization correlation while keeping
+    // byte-identical export tests deterministic.
+    let mut prng_l: u32 = 0x9e37_79b9;
+    let mut prng_r: u32 = 0x85eb_ca6b;
+    let next_tpdf = |state: &mut u32| -> f32 {
+        *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let u1 = ((*state >> 8) as f32) * (1.0 / 16_777_216.0);
+        *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let u2 = ((*state >> 8) as f32) * (1.0 / 16_777_216.0);
+        u1 - u2
+    };
     for (&ls, &rs) in left.iter().zip(right.iter()) {
-        let l = (ls.clamp(-1.0, 1.0) * scale).round() as i32;
-        let r = (rs.clamp(-1.0, 1.0) * scale).round() as i32;
+        let dl = (ls * scale + next_tpdf(&mut prng_l))
+            .round()
+            .clamp(-scale, scale) as i32;
+        let dr = (rs * scale + next_tpdf(&mut prng_r))
+            .round()
+            .clamp(-scale, scale) as i32;
         writer
-            .write_sample(l)
+            .write_sample(dl)
             .map_err(|e| AppError::Export(format!("Error escribiendo canal L: {e}")))?;
         writer
-            .write_sample(r)
+            .write_sample(dr)
             .map_err(|e| AppError::Export(format!("Error escribiendo canal R: {e}")))?;
     }
     writer

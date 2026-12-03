@@ -19,6 +19,10 @@ pub struct NoiseProfileMeta {
     pub captured_at: u64,
 }
 
+fn default_declip_strength() -> f32 {
+    0.65
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DenoiseSettings {
@@ -33,6 +37,11 @@ pub struct DenoiseSettings {
     /// Compact visual summary of the captured noise profile so the UI can display real spectrum feedback.
     #[serde(default)]
     pub profile_meta: Option<NoiseProfileMeta>,
+    /// Optional autoregressive de-clipper (Janssen/Burg) applied before spectral denoising.
+    #[serde(default)]
+    pub declip_enabled: bool,
+    #[serde(default = "default_declip_strength")]
+    pub declip_strength: f32,
 }
 
 impl Default for DenoiseSettings {
@@ -43,6 +52,8 @@ impl Default for DenoiseSettings {
             high_pass_enabled: true,
             noise_profile: None,
             profile_meta: None,
+            declip_enabled: false,
+            declip_strength: default_declip_strength(),
         }
     }
 }
@@ -129,7 +140,8 @@ pub fn apply_high_pass(samples: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec
     let mut out = Vec::with_capacity(samples.len());
     let (mut x1, mut x2, mut y1, mut y2) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
     for &x0 in samples {
-        let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        let raw_y = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        let y0 = if raw_y.abs() < 1e-20 { 0.0 } else { raw_y };
         out.push(y0);
         x2 = x1;
         x1 = x0;
@@ -141,7 +153,9 @@ pub fn apply_high_pass(samples: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec
 
 /// Computes a stationary power-spectrum noise profile (1025 bins) from a silent room recording.
 pub fn compute_noise_profile(samples: &[f32], sample_rate: u32) -> Vec<f32> {
-    let filtered = apply_high_pass(samples, sample_rate, 120.0);
+    // Only strip sub-30 Hz DC/sub-rumble so 50/60-150 Hz hum is captured accurately
+    // regardless of whether the 150 Hz high-pass filter is toggled on or off.
+    let filtered = apply_high_pass(samples, sample_rate, 30.0);
     if filtered.len() < FFT_SIZE {
         return vec![0.0; NUM_BINS];
     }
@@ -320,8 +334,12 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
     let mut smooth_gain = vec![1.0_f32; NUM_BINS];
 
     let mut out_padded = vec![0.0_f32; padded.len()];
-    let mut win_norm = vec![0.0_f32; padded.len()];
     let inv_fft_scale = 1.0 / FFT_SIZE as f32;
+    // 75%-overlap Hann^2 sum is analytically 1.5 across the entire unpadded interior,
+    // avoiding a duplicate full-take `win_norm` allocation (~33% less peak RAM on mobile).
+    let inv_ola_norm = 1.0 / 1.5_f32;
+    let bin_350hz = ((350.0 * FFT_SIZE as f32 / sample_rate.max(8000) as f32).round() as usize)
+        .clamp(4, NUM_BINS - 1);
 
     for f in 0..num_frames {
         let start = f * HOP_SIZE;
@@ -335,8 +353,6 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
         );
 
         // 1. Ephraim-Malah Decision-Directed a priori SNR + Wiener amplitude gain.
-        // Heavy temporal smoothing in quiet bins prevents isolated noise spikes from turning
-        // into ringing "musical noise" phantom harmonics; faster tracking on clear signal onsets.
         for k in 0..NUM_BINS {
             let n_pow = (noise_profile[k] * alpha).max(1e-12);
             let p = buf[k].norm_sqr().max(1e-12);
@@ -349,14 +365,19 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
             prev_gamma[k] = gamma;
         }
 
-        // 2. 5-bin triangular frequency smoothing suppresses isolated bin-to-bin ringing.
+        // 2. ERB-aware frequency smoothing: narrow 3-bin below 350 Hz to protect G3/D4
+        // violin fundamentals; 5-bin above 350 Hz to eliminate high-frequency musical noise.
         for k in 0..NUM_BINS {
-            let g_m2 = cur_gain[k.saturating_sub(2)];
             let g_m1 = cur_gain[k.saturating_sub(1)];
             let g_0 = cur_gain[k];
             let g_p1 = cur_gain[(k + 1).min(NUM_BINS - 1)];
-            let g_p2 = cur_gain[(k + 2).min(NUM_BINS - 1)];
-            let freq_sm = 0.10 * g_m2 + 0.20 * g_m1 + 0.40 * g_0 + 0.20 * g_p1 + 0.10 * g_p2;
+            let freq_sm = if k < bin_350hz {
+                0.20 * g_m1 + 0.60 * g_0 + 0.20 * g_p1
+            } else {
+                let g_m2 = cur_gain[k.saturating_sub(2)];
+                let g_p2 = cur_gain[(k + 2).min(NUM_BINS - 1)];
+                0.10 * g_m2 + 0.20 * g_m1 + 0.40 * g_0 + 0.20 * g_p1 + 0.10 * g_p2
+            };
 
             // Asymmetric post-smoothing: fast attack for bow transients, smooth release on decay.
             let coeff = if freq_sm > prev_gain[k] { 0.85 } else { 0.40 };
@@ -380,18 +401,35 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
         for i in 0..FFT_SIZE {
             let w = window[i];
             out_padded[start + i] += buf[i].re * inv_fft_scale * w;
-            win_norm[start + i] += w * w;
         }
     }
 
     let out_len = padded.len() - 2 * pad;
     let mut result = Vec::with_capacity(out_len);
     for i in 0..out_len {
-        let idx = pad + i;
-        let denom = win_norm[idx].max(1e-6);
-        result.push((out_padded[idx] / denom).clamp(-1.5, 1.5));
+        result.push((out_padded[pad + i] * inv_ola_norm).clamp(-4.0, 4.0));
     }
     result
+}
+
+/// Unified non-destructive restoration entry point: runs autoregressive de-clipping first
+/// (so clipped harmonic distortion is repaired before STFT estimation), then spectral denoising.
+pub fn restore_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettings) -> Vec<f32> {
+    if !settings.declip_enabled && !settings.enabled {
+        return samples.to_vec();
+    }
+    let after_declip;
+    let stage_in = if settings.declip_enabled {
+        after_declip = crate::audio::declip::declip_audio(samples, settings.declip_strength);
+        &after_declip
+    } else {
+        samples
+    };
+    if settings.enabled {
+        denoise_audio(stage_in, sample_rate, settings)
+    } else {
+        stage_in.to_vec()
+    }
 }
 
 #[cfg(test)]
@@ -419,6 +457,7 @@ mod tests {
             high_pass_enabled: true,
             noise_profile: Some(profile),
             profile_meta: None,
+            ..Default::default()
         };
         let cleaned = denoise_audio(&hiss, sr as u32, &settings);
 
@@ -467,6 +506,7 @@ mod tests {
             high_pass_enabled: true,
             noise_profile: None,
             profile_meta: None,
+            ..Default::default()
         };
         let cleaned = denoise_audio(&signal, sr as u32, &settings);
         let rms = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
@@ -500,6 +540,7 @@ mod tests {
             high_pass_enabled: true,
             noise_profile: Some(profile),
             profile_meta: None,
+            ..Default::default()
         };
         let cleaned = denoise_audio(&signal, sr as u32, &settings);
 

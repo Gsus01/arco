@@ -95,6 +95,14 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
     targetTrack && targetTrack.fx.useCustom
       ? telemetry.trackGrDb
       : telemetry.masterGrDb;
+  const activeTakeClippedSamples = targetTrack
+    ? targetTrack.takes.find((tk) => tk.id === targetTrack.activeTakeId)
+        ?.clippedSamples ?? 0
+    : project.tracks.reduce((sum, tr) => {
+        if (tr.fx.bypass || tr.fx.useCustom) return sum;
+        const active = tr.takes.find((tk) => tk.id === tr.activeTakeId);
+        return sum + (active?.clippedSamples ?? 0);
+      }, 0);
   const eqAccent = isTrack ? targetTrackColor : "#38bdf8";
 
   const isPowerOn = targetTrack ? !targetTrack.fx.bypass : !project.fxBypass;
@@ -215,6 +223,7 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
         bypassed={cardsDimmed}
         processing={processingDenoise}
         isRecordingSession={isRecordingSession}
+        activeTakeClippedSamples={activeTakeClippedSamples}
         onUpdate={updateDenoise}
         onStrengthChange={onDenoiseStrengthChange}
         onCaptureNoiseProfile={onCaptureNoiseProfile}

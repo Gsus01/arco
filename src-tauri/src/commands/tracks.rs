@@ -174,6 +174,12 @@ pub async fn update_track(
                     if let Some(hp) = dn_patch.high_pass_enabled {
                         track.fx.denoise.high_pass_enabled = hp;
                     }
+                    if let Some(declip_en) = dn_patch.declip_enabled {
+                        track.fx.denoise.declip_enabled = declip_en;
+                    }
+                    if let Some(declip_str) = dn_patch.declip_strength {
+                        track.fx.denoise.declip_strength = declip_str.clamp(0.0, 1.0);
+                    }
                 }
             }
         }

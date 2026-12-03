@@ -1,4 +1,5 @@
 pub mod calibration;
+pub mod declip;
 pub mod denoise;
 pub mod engine;
 pub mod fx;
@@ -83,13 +84,11 @@ pub fn extract_channel(frame: &[f32], mode: InputChannelMode) -> f32 {
     match frame.len() {
         0 => 0.0,
         1 => frame[0],
-        n => match mode {
+        _ => match mode {
             InputChannelMode::MonoCh1 => frame[0],
             InputChannelMode::MonoCh2 => frame[1],
-            InputChannelMode::StereoMix => {
-                let sum: f32 = frame.iter().copied().sum();
-                sum / n as f32
-            }
+            // Average the stereo pair L+R only so 4+/8+ ch interfaces aren't attenuated by unused inputs.
+            InputChannelMode::StereoMix => (frame[0] + frame[1]) * 0.5,
         },
     }
 }

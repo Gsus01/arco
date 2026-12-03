@@ -446,7 +446,16 @@ export function useWorkspace({
           }
           setProject(finalProject);
           if (savedTakeId) {
-            flashStatus("Toma guardada.");
+            const savedTrack = finalProject.tracks.find((t) => t.id === recTrackId);
+            const savedTake = savedTrack?.takes.find((tk) => tk.id === savedTakeId);
+            const clippedCount = savedTake?.clippedSamples ?? 0;
+            if (clippedCount > 0) {
+              flashStatus(
+                `Toma guardada con saturación (${clippedCount} picos) — actívalo en FX › Ruido › De-clip para repararla.`
+              );
+            } else {
+              flashStatus("Toma guardada.");
+            }
           } else if (wasRecording) {
             flashStatus("No se recibió audio del micrófono; no se guardó la toma.");
           }

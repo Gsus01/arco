@@ -20,6 +20,7 @@ const IDLE_TELEMETRY: TelemetrySnapshot = {
   inputPeak: 0,
   inputRms: 0,
   inputClip: false,
+  inputClipCount: 0,
   outputPeakL: 0,
   outputPeakR: 0,
   trackGrDb: 0,
@@ -145,5 +146,9 @@ describe("FxInspector component", () => {
     expect(screen.getByRole("tab", { name: "EQ" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("fx-card-eq")).toBeInTheDocument();
     expect(screen.queryByTestId("fx-card-reverb")).not.toBeInTheDocument();
+    expect(screen.getByTestId("eq-deharsh-slider")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Ruido" }));
+    expect(screen.getByTestId("fx-declip-toggle")).toBeEnabled();
   });
 });

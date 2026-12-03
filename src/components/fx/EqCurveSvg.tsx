@@ -30,25 +30,38 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
   const freqToX = (f: number) => (Math.log(f / fMin) / logSpan) * W;
   const dbToY = (db: number) => H / 2 - (Math.max(-7, Math.min(7, db)) / 7.5) * (H / 2 - 4);
 
-  const { linePath, fillPath, nodes } = useMemo(() => {
+  const { linePath, fillPath, nodes, deharshPath } = useMemo(() => {
     const steps = 64;
     const pts: Array<[number, number]> = [];
+    const deharshPts: Array<[number, number]> = [];
+    const deharsh = eq.deharsh ?? 0;
     for (let i = 0; i <= steps; i++) {
       const f = fMin * Math.exp((i / steps) * logSpan);
       const db = evalBandResponseDb(f, eq);
       pts.push([freqToX(f), dbToY(db)]);
+      if (eq.enabled && deharsh > 0.01) {
+        const dist = (Math.log2(f) - Math.log2(3600)) / 0.52;
+        const dip = -5.5 * deharsh * Math.exp(-0.5 * dist * dist);
+        deharshPts.push([freqToX(f), dbToY(db + dip)]);
+      }
     }
     const line = pts
       .map(([x, y], i) => `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`)
       .join(" ");
     const fill = `${line} L ${W} ${(H / 2).toFixed(1)} L 0 ${(H / 2).toFixed(1)} Z`;
+    const dhLine =
+      deharshPts.length > 0
+        ? deharshPts
+            .map(([x, y], i) => `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`)
+            .join(" ")
+        : null;
 
     const bandFreqs = [220, 2500, 7000];
     const bandNodes = bandFreqs.map((f) => ({
       x: freqToX(f),
       y: dbToY(evalBandResponseDb(f, eq)),
     }));
-    return { linePath: line, fillPath: fill, nodes: bandNodes };
+    return { linePath: line, fillPath: fill, nodes: bandNodes, deharshPath: dhLine };
   }, [eq, logSpan]);
 
   const gridFreqs = [
@@ -109,6 +122,17 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
           strokeWidth="1.8"
           strokeLinecap="round"
         />
+        {deharshPath && (
+          <path
+            d={deharshPath}
+            fill="none"
+            stroke="#fbbf24"
+            strokeOpacity="0.72"
+            strokeWidth="1.4"
+            strokeDasharray="3 3"
+            strokeLinecap="round"
+          />
+        )}
 
         {/* 3 band anchor dots */}
         {eq.enabled &&

@@ -90,7 +90,7 @@ fn render_stereo_frame(
             }
 
             *playhead += 1;
-            (soft_limit(out_l), soft_limit(out_r))
+            (out_l, out_r)
         }
     }
 }
@@ -252,6 +252,10 @@ impl OutputRenderer {
             *frac_accum = 0.0;
             *ring_l = [0.0; 4];
             *ring_r = [0.0; 4];
+            for (a, b) in [aa_l, aa_r, img_l, img_r].into_iter().flatten() {
+                a.reset();
+                b.reset();
+            }
             data.fill(to_sample(0.0));
             shared.output_peak_l_bits.store(0, Ordering::Relaxed);
             shared.output_peak_r_bits.store(0, Ordering::Relaxed);
@@ -307,7 +311,8 @@ impl OutputRenderer {
 
         for frame in data.chunks_exact_mut(out_ch) {
             let (l, r) = if identity_rate {
-                next_source_frame()
+                let (sl, sr) = next_source_frame();
+                (soft_limit(sl), soft_limit(sr))
             } else {
                 if !*resamp_primed {
                     let (l0, r0) = next_source_frame();

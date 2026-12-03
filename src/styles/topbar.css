@@ -281,6 +281,7 @@
 }
 
 .mini-vu-bar {
+  position: relative;
   width: 66px;
   height: 6px;
   border-radius: 3px;
@@ -288,7 +289,15 @@
   overflow: hidden;
 }
 
+.mini-vu-rms {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(34, 197, 94, 0.35);
+  transition: width 0.05s linear;
+}
+
 .mini-vu-fill {
+  position: relative;
   height: 100%;
   background: var(--play);
   transition: width 0.04s linear;
@@ -331,6 +340,75 @@
 .audio-config-btn:hover,
 .audio-config-btn.open {
   background: var(--bg-control-hover);
+}
+
+/* Audio Headroom Meter inside AudioSettingsPopover */
+.headroom-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.clip-reset-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.headroom-meter {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.headroom-sweet-spot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* -18 dBFS (70%) .. -6 dBFS (90%) on a -60..0 dBFS scale */
+  left: 70%;
+  width: 20%;
+  background: rgba(34, 197, 94, 0.16);
+  border-left: 1px dashed rgba(34, 197, 94, 0.45);
+  border-right: 1px dashed rgba(34, 197, 94, 0.45);
+  pointer-events: none;
+}
+
+.headroom-rms {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(34, 197, 94, 0.32);
+  transition: width 0.05s linear;
+}
+
+.headroom-peak {
+  position: relative;
+  height: 100%;
+  background: var(--play);
+  opacity: 0.9;
+  transition: width 0.04s linear;
+}
+
+.headroom-peak.warm {
+  background: var(--solo);
+}
+
+.headroom-peak.hot {
+  background: var(--rec);
+}
+
+.popover-hint.headroom-warn {
+  color: #fca5a5;
 }
 
 /* Metronome & Audio Popover Controls */

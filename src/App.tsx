@@ -335,6 +335,8 @@ export default function App() {
               beat={telemetry.beat}
               beatsPerBar={project.beatsPerBar}
               recordingDurationSecs={telemetry.recordingDurationSecs}
+              inputPeak={telemetry.inputPeak}
+              inputClip={telemetry.inputClip}
               onSave={handleToggleRecordDefault}
               onDiscard={ws.discardRecord}
             />

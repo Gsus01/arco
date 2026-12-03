@@ -218,6 +218,7 @@ where
                 let mut peak = 0.0_f32;
                 let mut sq_sum = 0.0_f32;
                 let mut count = 0_u32;
+                let mut clip_hits = 0_u32;
                 let mut tmp = [0.0_f32; 8];
                 let ch = in_ch.min(tmp.len());
 
@@ -225,13 +226,17 @@ where
                     for (dst, &src) in tmp[..ch].iter_mut().zip(&frame[..ch]) {
                         *dst = f32::from_sample(src);
                     }
-                    let mono = dc_blocker.process(extract_channel(&tmp[..ch], mode));
-                    let abs = mono.abs();
-                    if abs > peak {
-                        peak = abs;
+                    let raw_mono = extract_channel(&tmp[..ch], mode);
+                    let raw_abs = raw_mono.abs();
+                    if raw_abs >= 0.985 {
+                        clip_hits += 1;
                     }
-                    sq_sum += mono * mono;
+                    if raw_abs > peak {
+                        peak = raw_abs;
+                    }
+                    sq_sum += raw_mono * raw_mono;
                     count += 1;
+                    let mono = dc_blocker.process(raw_mono);
                     // Always advance the resampler so its filter/cubic history stays warm across
                     // takes and never injects stale samples when capture turns on.
                     resampler.push_sample(mono, |s| {
@@ -251,8 +256,11 @@ where
                 shared
                     .input_rms_bits
                     .store(rms.to_bits(), Ordering::Relaxed);
-                if peak >= 0.98 {
+                if clip_hits > 0 {
                     shared.input_clip.store(true, Ordering::Relaxed);
+                    shared
+                        .input_clip_count
+                        .fetch_add(u64::from(clip_hits), Ordering::Relaxed);
                 }
             },
             move |err| super::report_stream_error(&shared_err, "Input", &err),

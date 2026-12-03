@@ -19,6 +19,7 @@ export const INITIAL_TELEMETRY: TelemetrySnapshot = {
   inputPeak: 0,
   inputRms: 0,
   inputClip: false,
+  inputClipCount: 0,
   outputPeakL: 0,
   outputPeakR: 0,
   trackGrDb: 0,

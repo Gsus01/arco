@@ -26,6 +26,8 @@ export interface DenoisePatch {
   enabled?: boolean;
   strength?: number;
   highPassEnabled?: boolean;
+  declipEnabled?: boolean;
+  declipStrength?: number;
 }
 
 export interface ProjectSettingsPatch {

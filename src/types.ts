@@ -33,6 +33,8 @@ export interface Take {
   videoWidth?: number | null;
   videoHeight?: number | null;
   videoMirrored?: boolean;
+  peakDb?: number | null;
+  clippedSamples?: number;
 }
 
 export interface EqSettings {
@@ -40,6 +42,7 @@ export interface EqSettings {
   lowDb: number;
   midDb: number;
   highDb: number;
+  deharsh?: number;
 }
 
 export interface CompressorSettings {
@@ -67,6 +70,8 @@ export interface DenoiseSettings {
   highPassEnabled: boolean;
   noiseProfile?: number[] | null;
   profileMeta?: NoiseProfileMeta | null;
+  declipEnabled?: boolean;
+  declipStrength?: number;
 }
 
 export interface TrackFxConfig {
@@ -136,6 +141,7 @@ export interface TelemetrySnapshot {
   inputPeak: number;
   inputRms: number;
   inputClip: boolean;
+  inputClipCount: number;
   outputPeakL: number;
   outputPeakR: number;
   trackGrDb: number;

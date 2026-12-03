@@ -5,11 +5,11 @@ import { EqCurveSvg } from "./EqCurveSvg";
 import { FxModuleCard } from "./FxModuleCard";
 
 const EQ_PRESETS = [
-  { id: "flat", label: "Plano", lowDb: 0, midDb: 0, highDb: 0 },
-  { id: "warm", label: "Cálido", lowDb: 1.5, midDb: -1.5, highDb: 1.0 },
-  { id: "softbow", label: "Suave", lowDb: 1.0, midDb: -2.5, highDb: -1.0 },
-  { id: "bright", label: "Brillo", lowDb: 0.0, midDb: 1.0, highDb: 2.5 },
-  { id: "piano", label: "Piano", lowDb: 1.0, midDb: 0.0, highDb: 1.5 },
+  { id: "flat", label: "Plano", lowDb: 0, midDb: 0, highDb: 0, deharsh: 0 },
+  { id: "warm", label: "Cálido", lowDb: 1.5, midDb: -1.5, highDb: 1.0, deharsh: 0 },
+  { id: "softbow", label: "Suave", lowDb: 1.0, midDb: -2.5, highDb: -1.0, deharsh: 0.35 },
+  { id: "bright", label: "Brillo", lowDb: 0.0, midDb: 1.0, highDb: 2.5, deharsh: 0 },
+  { id: "piano", label: "Piano", lowDb: 1.0, midDb: 0.0, highDb: 1.5, deharsh: 0 },
 ] as const;
 
 interface EqPanelProps {
@@ -21,6 +21,8 @@ interface EqPanelProps {
 
 export const EqPanel: React.FC<EqPanelProps> = React.memo(
   ({ eq, accentColor, bypassed, onChange }) => {
+    const deharsh = eq.deharsh ?? 0;
+
     return (
       <FxModuleCard
         title="Ecualizador"
@@ -38,7 +40,8 @@ export const EqPanel: React.FC<EqPanelProps> = React.memo(
               eq.enabled &&
               Math.abs(eq.lowDb - p.lowDb) < 0.2 &&
               Math.abs(eq.midDb - p.midDb) < 0.2 &&
-              Math.abs(eq.highDb - p.highDb) < 0.2;
+              Math.abs(eq.highDb - p.highDb) < 0.2 &&
+              Math.abs(deharsh - p.deharsh) < 0.06;
             return (
               <button
                 key={p.id}
@@ -49,6 +52,7 @@ export const EqPanel: React.FC<EqPanelProps> = React.memo(
                     lowDb: p.lowDb,
                     midDb: p.midDb,
                     highDb: p.highDb,
+                    deharsh: p.deharsh,
                   })
                 }
               >
@@ -111,6 +115,30 @@ export const EqPanel: React.FC<EqPanelProps> = React.memo(
             }
           />
           <span className="fx-val">{formatSignedDb(eq.highDb)}</span>
+        </label>
+
+        <label className="fx-slider-row">
+          <span title="Suaviza estridencias del arco alrededor de 3.6 kHz">
+            Suavizar arco
+          </span>
+          <input
+            type="range"
+            className="studio-fader"
+            data-testid="eq-deharsh-slider"
+            min={0}
+            max={1}
+            step={0.05}
+            value={deharsh}
+            onDoubleClick={() => onChange({ ...eq, deharsh: 0 })}
+            onChange={(e) =>
+              onChange({
+                ...eq,
+                enabled: true,
+                deharsh: parseFloat(e.target.value),
+              })
+            }
+          />
+          <span className="fx-val">{Math.round(deharsh * 100)}%</span>
         </label>
       </FxModuleCard>
     );

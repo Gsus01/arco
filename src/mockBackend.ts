@@ -107,11 +107,13 @@ function defaultDenoise(): DenoiseSettings {
     highPassEnabled: true,
     noiseProfile: null,
     profileMeta: null,
+    declipEnabled: false,
+    declipStrength: 0.65,
   };
 }
 
 function defaultEq(): EqSettings {
-  return { enabled: false, lowDb: 0, midDb: 0, highDb: 0 };
+  return { enabled: false, lowDb: 0, midDb: 0, highDb: 0, deharsh: 0 };
 }
 
 function defaultCompressor(): CompressorSettings {
@@ -332,7 +334,7 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
     fxBypass: false,
     reverb: { enabled: true, mix: 0.24, roomSize: 0.58, damping: 0.55 },
     denoise: baseDenoise,
-    masterEq: { enabled: true, lowDb: 1.5, midDb: -1.5, highDb: 1.0 },
+    masterEq: { enabled: true, lowDb: 1.5, midDb: -1.5, highDb: 1.0, deharsh: 0 },
     masterCompressor: defaultCompressor(),
     tracks: [
       {
@@ -359,7 +361,7 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
           bypass: false,
           useCustom: true,
           reverb: { enabled: true, mix: 0.16, roomSize: 0.38, damping: 0.65 },
-          eq: { enabled: true, lowDb: 1.0, midDb: -2.5, highDb: -1.0 },
+          eq: { enabled: true, lowDb: 1.0, midDb: -2.5, highDb: -1.0, deharsh: 0.35 },
           compressor: defaultCompressor(),
           denoise: defaultDenoise(),
         },
@@ -462,6 +464,7 @@ export function createMockBackend(
   let countInRemainingSecs = 0;
   let previewSecs = 0;
   let inputClip = false;
+  let inputClipCount = 0;
   let recordingTrackId: string | null = null;
   let recordingDurationSecs = 0;
   let recordingPeaks: number[] = [];
@@ -545,6 +548,7 @@ export function createMockBackend(
       inputPeak,
       inputRms: inputPeak * 0.62,
       inputClip,
+      inputClipCount,
       outputPeakL: outputBase,
       outputPeakR: outputBase * (activeMotion ? 0.94 : 0),
       trackGrDb:
@@ -791,6 +795,7 @@ export function createMockBackend(
           lowDb: clamp(patch.masterEq.lowDb, -6, 6),
           midDb: clamp(patch.masterEq.midDb, -6, 6),
           highDb: clamp(patch.masterEq.highDb, -6, 6),
+          deharsh: clamp(patch.masterEq.deharsh ?? 0, 0, 1),
         };
       }
       if (patch.masterCompressor !== undefined) {
@@ -809,6 +814,12 @@ export function createMockBackend(
         }
         if (patch.denoise.highPassEnabled !== undefined) {
           project.denoise.highPassEnabled = patch.denoise.highPassEnabled;
+        }
+        if (patch.denoise.declipEnabled !== undefined) {
+          project.denoise.declipEnabled = patch.denoise.declipEnabled;
+        }
+        if (patch.denoise.declipStrength !== undefined) {
+          project.denoise.declipStrength = clamp(patch.denoise.declipStrength, 0, 1);
         }
       }
       if (patch.denoise !== undefined || patch.fxBypass !== undefined) {
@@ -931,6 +942,7 @@ export function createMockBackend(
               lowDb: clamp(patch.fx.eq.lowDb, -6, 6),
               midDb: clamp(patch.fx.eq.midDb, -6, 6),
               highDb: clamp(patch.fx.eq.highDb, -6, 6),
+              deharsh: clamp(patch.fx.eq.deharsh ?? 0, 0, 1),
             };
           }
           if (patch.fx.compressor !== undefined) {
@@ -949,6 +961,12 @@ export function createMockBackend(
             }
             if (patch.fx.denoise.highPassEnabled !== undefined) {
               track.fx.denoise.highPassEnabled = patch.fx.denoise.highPassEnabled;
+            }
+            if (patch.fx.denoise.declipEnabled !== undefined) {
+              track.fx.denoise.declipEnabled = patch.fx.denoise.declipEnabled;
+            }
+            if (patch.fx.denoise.declipStrength !== undefined) {
+              track.fx.denoise.declipStrength = clamp(patch.fx.denoise.declipStrength, 0, 1);
             }
             emitFxBusyBriefly();
           }
@@ -990,6 +1008,8 @@ export function createMockBackend(
       recordingDurationSecs = 0;
       recordingPeaks = [];
       playheadSecs = 0;
+      inputClip = false;
+      inputClipCount = 0;
       const secPerBeat = 60 / Math.max(20, project.bpm);
       preDelayRemainingMs = project.preDelaySecs * 1000;
       countInRemainingSecs =
@@ -1037,8 +1057,9 @@ export function createMockBackend(
           });
           track.activeTakeId = takeId;
           const denoiseEnabled = track.fx.useCustom
-            ? track.fx.denoise.enabled
-            : !project.fxBypass && project.denoise.enabled;
+            ? track.fx.denoise.enabled || Boolean(track.fx.denoise.declipEnabled)
+            : !project.fxBypass &&
+              (project.denoise.enabled || Boolean(project.denoise.declipEnabled));
           if (!track.fx.bypass && denoiseEnabled) emitFxBusyBriefly();
         }
       }
@@ -1061,6 +1082,7 @@ export function createMockBackend(
 
     resetInputClip: async () => {
       inputClip = false;
+      inputClipCount = 0;
       emitTelemetry();
     },
 

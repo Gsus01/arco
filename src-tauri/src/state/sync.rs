@@ -4,26 +4,35 @@ use std::sync::atomic::Ordering;
 use tauri::AppHandle;
 
 use super::{AppStateInner, DenoiseKey};
-use crate::audio::denoise::{DenoiseSettings, denoise_audio};
+use crate::audio::denoise::{DenoiseSettings, restore_audio};
 use crate::error::lock_mutex_or_recover;
 use crate::project::{
     PROJECT_SAMPLE_RATE, Project, effective_denoise, read_wav_mono, takes_dir, track_to_mix_track,
 };
 
-/// Denoised buffers kept in RAM beyond the ones the current project is actually using
-/// (~256 MB of f32). Entries the project uses are never evicted.
+/// Denoised buffers kept in RAM beyond the ones the current project is actually using.
+/// Entries the project uses are never evicted. Lower budget on Android prevents OOM.
+#[cfg(target_os = "android")]
+const DENOISE_CACHE_BUDGET_SAMPLES: usize = 16 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
 const DENOISE_CACHE_BUDGET_SAMPLES: usize = 64 * 1024 * 1024;
 const DENOISE_CACHE_MAX_ENTRIES: usize = 36;
 
 fn denoise_cache_key(d: &DenoiseSettings) -> String {
-    let prof_sig: f32 = d
-        .noise_profile
-        .as_ref()
-        .map(|p| p.iter().take(64).sum::<f32>() + p.len() as f32)
-        .unwrap_or(-1.0);
+    let prof_sig: u64 = if let Some(p) = &d.noise_profile {
+        // 64-bit FNV-1a across all bins so high-frequency profile edits always invalidate cache.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &bin in p {
+            h ^= bin.to_bits() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^ (p.len() as u64)
+    } else {
+        0
+    };
     format!(
-        "{}:{:.3}:{}:{:.6}",
-        d.enabled, d.strength, d.high_pass_enabled, prof_sig
+        "{}:{:.3}:{}:{}:{:.3}:{:016x}",
+        d.enabled, d.strength, d.high_pass_enabled, d.declip_enabled, d.declip_strength, prof_sig
     )
 }
 
@@ -229,7 +238,7 @@ impl AppStateInner {
                         .map(|(idx, cache_key, raw_arc, eff_dn)| {
                             s.spawn(move || {
                                 let clean =
-                                    Arc::new(denoise_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
+                                    Arc::new(restore_audio(&raw_arc, PROJECT_SAMPLE_RATE, &eff_dn));
                                 (idx, cache_key, clean)
                             })
                         })

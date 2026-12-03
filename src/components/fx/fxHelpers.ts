@@ -25,6 +25,7 @@ export function projectHasGlobalFx(project: Project): boolean {
   return (
     project.reverb.enabled ||
     project.denoise.enabled ||
+    Boolean(project.denoise.declipEnabled) ||
     project.masterEq.enabled ||
     project.masterCompressor.enabled
   );
@@ -44,6 +45,7 @@ function listEnabledModules(
 ): string[] {
   const parts: string[] = [];
   if (reverb.enabled) parts.push("Reverb");
+  if (denoise.declipEnabled) parts.push("De-clip");
   if (denoise.enabled) parts.push("Ruido");
   if (eq.enabled) parts.push("EQ");
   if (comp.enabled) parts.push("Compresor");

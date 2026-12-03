@@ -20,6 +20,7 @@ pub struct TelemetrySnapshot {
     pub input_peak: f32,
     pub input_rms: f32,
     pub input_clip: bool,
+    pub input_clip_count: u64,
     pub output_peak_l: f32,
     pub output_peak_r: f32,
     pub track_gr_db: f32,
@@ -53,6 +54,7 @@ pub(crate) fn build_telemetry(shared: &EngineShared) -> TelemetrySnapshot {
     let input_peak = f32::from_bits(shared.input_peak_bits.load(Ordering::Relaxed));
     let input_rms = f32::from_bits(shared.input_rms_bits.load(Ordering::Relaxed));
     let input_clip = shared.input_clip.load(Ordering::Relaxed);
+    let input_clip_count = shared.input_clip_count.load(Ordering::Relaxed);
     let output_peak_l = f32::from_bits(shared.output_peak_l_bits.load(Ordering::Relaxed));
     let output_peak_r = f32::from_bits(shared.output_peak_r_bits.load(Ordering::Relaxed));
     let track_gr_db = f32::from_bits(shared.track_gr_bits.load(Ordering::Relaxed));
@@ -82,6 +84,7 @@ pub(crate) fn build_telemetry(shared: &EngineShared) -> TelemetrySnapshot {
         input_peak,
         input_rms,
         input_clip,
+        input_clip_count,
         output_peak_l,
         output_peak_r,
         track_gr_db,

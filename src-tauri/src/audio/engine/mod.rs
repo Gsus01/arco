@@ -42,15 +42,16 @@ pub(crate) struct EngineShared {
 
     pub(crate) fx_bypass: AtomicBool,
     pub(crate) reverb_enabled: AtomicBool,
-    pub(crate) reverb_mix_x1000: AtomicU32,
-    pub(crate) reverb_room_x1000: AtomicU32,
-    pub(crate) reverb_damp_x1000: AtomicU32,
+    pub(crate) reverb_mix_bits: AtomicU32,
+    pub(crate) reverb_room_bits: AtomicU32,
+    pub(crate) reverb_damp_bits: AtomicU32,
     pub(crate) reverb_reset: AtomicBool,
 
     pub(crate) master_eq_enabled: AtomicBool,
     pub(crate) master_eq_low_bits: AtomicU32,
     pub(crate) master_eq_mid_bits: AtomicU32,
     pub(crate) master_eq_high_bits: AtomicU32,
+    pub(crate) master_eq_deharsh_bits: AtomicU32,
 
     pub(crate) master_comp_enabled: AtomicBool,
     pub(crate) master_comp_amount_bits: AtomicU32,
@@ -60,6 +61,7 @@ pub(crate) struct EngineShared {
     pub(crate) input_peak_bits: AtomicU32,
     pub(crate) input_rms_bits: AtomicU32,
     pub(crate) input_clip: AtomicBool,
+    pub(crate) input_clip_count: AtomicU64,
     pub(crate) output_peak_l_bits: AtomicU32,
     pub(crate) output_peak_r_bits: AtomicU32,
     pub(crate) track_gr_bits: AtomicU32,
@@ -118,14 +120,15 @@ impl EngineShared {
             metronome_volume_x1000: AtomicU32::new(700),
             fx_bypass: AtomicBool::new(false),
             reverb_enabled: AtomicBool::new(def_rev.enabled),
-            reverb_mix_x1000: AtomicU32::new((def_rev.mix * 1000.0) as u32),
-            reverb_room_x1000: AtomicU32::new((def_rev.room_size * 1000.0) as u32),
-            reverb_damp_x1000: AtomicU32::new((def_rev.damping * 1000.0) as u32),
+            reverb_mix_bits: AtomicU32::new(def_rev.mix.to_bits()),
+            reverb_room_bits: AtomicU32::new(def_rev.room_size.to_bits()),
+            reverb_damp_bits: AtomicU32::new(def_rev.damping.to_bits()),
             reverb_reset: AtomicBool::new(false),
             master_eq_enabled: AtomicBool::new(def_eq.enabled),
             master_eq_low_bits: AtomicU32::new(def_eq.low_db.to_bits()),
             master_eq_mid_bits: AtomicU32::new(def_eq.mid_db.to_bits()),
             master_eq_high_bits: AtomicU32::new(def_eq.high_db.to_bits()),
+            master_eq_deharsh_bits: AtomicU32::new(def_eq.deharsh.to_bits()),
             master_comp_enabled: AtomicBool::new(def_comp.enabled),
             master_comp_amount_bits: AtomicU32::new(def_comp.amount.to_bits()),
             master_comp_makeup_bits: AtomicU32::new(def_comp.makeup_db.to_bits()),
@@ -133,6 +136,7 @@ impl EngineShared {
             input_peak_bits: AtomicU32::new(0),
             input_rms_bits: AtomicU32::new(0),
             input_clip: AtomicBool::new(false),
+            input_clip_count: AtomicU64::new(0),
             output_peak_l_bits: AtomicU32::new(0),
             output_peak_r_bits: AtomicU32::new(0),
             track_gr_bits: AtomicU32::new(0),
@@ -170,15 +174,16 @@ impl EngineShared {
             bypass: self.fx_bypass.load(Ordering::Relaxed),
             reverb: ReverbSettings {
                 enabled: self.reverb_enabled.load(Ordering::Relaxed),
-                mix: self.reverb_mix_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-                room_size: self.reverb_room_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-                damping: self.reverb_damp_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
+                mix: f32::from_bits(self.reverb_mix_bits.load(Ordering::Relaxed)),
+                room_size: f32::from_bits(self.reverb_room_bits.load(Ordering::Relaxed)),
+                damping: f32::from_bits(self.reverb_damp_bits.load(Ordering::Relaxed)),
             },
             eq: EqSettings {
                 enabled: self.master_eq_enabled.load(Ordering::Relaxed),
                 low_db: f32::from_bits(self.master_eq_low_bits.load(Ordering::Relaxed)),
                 mid_db: f32::from_bits(self.master_eq_mid_bits.load(Ordering::Relaxed)),
                 high_db: f32::from_bits(self.master_eq_high_bits.load(Ordering::Relaxed)),
+                deharsh: f32::from_bits(self.master_eq_deharsh_bits.load(Ordering::Relaxed)),
             },
             compressor: CompressorSettings {
                 enabled: self.master_comp_enabled.load(Ordering::Relaxed),
@@ -403,6 +408,7 @@ impl AudioEngine {
 
     pub fn reset_input_clip(&self) {
         self.shared.input_clip.store(false, Ordering::Relaxed);
+        self.shared.input_clip_count.store(0, Ordering::Relaxed);
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {

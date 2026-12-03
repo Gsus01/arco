@@ -106,18 +106,15 @@ pub(crate) fn update_master_fx(
     shared.fx_bypass.store(fx_bypass, Ordering::Relaxed);
 
     shared.reverb_enabled.store(rev.enabled, Ordering::Relaxed);
-    shared.reverb_mix_x1000.store(
-        (rev.mix.clamp(0.0, 0.75) * 1000.0).round() as u32,
-        Ordering::Relaxed,
-    );
-    shared.reverb_room_x1000.store(
-        (rev.room_size.clamp(0.1, 0.94) * 1000.0).round() as u32,
-        Ordering::Relaxed,
-    );
-    shared.reverb_damp_x1000.store(
-        (rev.damping.clamp(0.0, 0.92) * 1000.0).round() as u32,
-        Ordering::Relaxed,
-    );
+    shared
+        .reverb_mix_bits
+        .store(rev.mix.clamp(0.0, 0.75).to_bits(), Ordering::Relaxed);
+    shared
+        .reverb_room_bits
+        .store(rev.room_size.clamp(0.1, 0.94).to_bits(), Ordering::Relaxed);
+    shared
+        .reverb_damp_bits
+        .store(rev.damping.clamp(0.0, 0.92).to_bits(), Ordering::Relaxed);
 
     shared
         .master_eq_enabled
@@ -132,6 +129,10 @@ pub(crate) fn update_master_fx(
     );
     shared.master_eq_high_bits.store(
         master_eq.high_db.clamp(-6.0, 6.0).to_bits(),
+        Ordering::Relaxed,
+    );
+    shared.master_eq_deharsh_bits.store(
+        master_eq.deharsh.clamp(0.0, 1.0).to_bits(),
         Ordering::Relaxed,
     );
 
@@ -235,6 +236,8 @@ pub(crate) fn start_recording(
     }
     *lock_mutex(&shared.recording_track_id, "recording_track_id")? = Some(track_id);
     shared.recording_samples.store(0, Ordering::Relaxed);
+    shared.input_clip.store(false, Ordering::Relaxed);
+    shared.input_clip_count.store(0, Ordering::Relaxed);
 
     let spb = samples_per_beat(shared.bpm(), PROJECT_SAMPLE_RATE);
     let bpb = shared.beats_per_bar.load(Ordering::Relaxed).max(1) as i64;
@@ -298,6 +301,9 @@ pub(crate) fn stop_recording(
     aligned.drain(..latency_comp_samples);
     aligned.shrink_to_fit();
 
+    // Analyze raw pre-fade samples so clip detection sees unaltered take peaks.
+    let clip_analysis = crate::audio::declip::analyze_clipping(&aligned);
+
     // Short 2 ms cosine edge micro-fades prevent clicks from trimming or stopping mid-bow.
     let fade = (PROJECT_SAMPLE_RATE as usize / 500).min(aligned.len() / 2);
     if fade > 0 {
@@ -331,6 +337,8 @@ pub(crate) fn stop_recording(
         video_width: None,
         video_height: None,
         video_mirrored: false,
+        peak_db: Some(clip_analysis.peak_db),
+        clipped_samples: clip_analysis.clipped_samples,
     };
 
     Ok(Some((cap.track_id, take, aligned)))
