@@ -63,6 +63,10 @@ struct TrackDspState {
     eq: ThreeBandEq,
     comp: SoftCompressor,
     denoise_fade_start: Option<i64>,
+    smooth_gain: f32,
+    smooth_pan_l: f32,
+    smooth_pan_r: f32,
+    params_primed: bool,
 }
 
 /// Unified multi-track + master DSP chain.
@@ -72,24 +76,27 @@ struct TrackDspState {
 /// Pre-allocates filter states in `sync_tracks`; `process_frame` performs zero heap allocations.
 pub struct MixChain {
     sample_rate: u32,
+    param_smooth_alpha: f32,
     reverb: StereoReverb,
     track_dsps: Vec<TrackDspState>,
     master_eq_l: ThreeBandEq,
     master_eq_r: ThreeBandEq,
-    master_comp_l: SoftCompressor,
-    master_comp_r: SoftCompressor,
+    master_comp: SoftCompressor,
 }
 
 impl MixChain {
     pub fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000) as f32;
+        // ~5 ms 1-pole smoothing eliminates fader/pan zipper noise during live mixing.
+        let param_smooth_alpha = 1.0 - (-1.0 / (0.005 * sr)).exp();
         Self {
             sample_rate,
+            param_smooth_alpha,
             reverb: StereoReverb::new(sample_rate),
             track_dsps: Vec::new(),
             master_eq_l: ThreeBandEq::new(sample_rate),
             master_eq_r: ThreeBandEq::new(sample_rate),
-            master_comp_l: SoftCompressor::new(sample_rate),
-            master_comp_r: SoftCompressor::new(sample_rate),
+            master_comp: SoftCompressor::new(sample_rate),
         }
     }
 
@@ -100,11 +107,11 @@ impl MixChain {
             d.eq.reset();
             d.comp.reset();
             d.denoise_fade_start = None;
+            d.params_primed = false;
         }
         self.master_eq_l.reset();
         self.master_eq_r.reset();
-        self.master_comp_l.reset();
-        self.master_comp_r.reset();
+        self.master_comp.reset();
     }
 
     /// Aligns `track_dsps` 1:1 with `tracks` while preserving existing filter states per track id
@@ -132,6 +139,10 @@ impl MixChain {
                     eq: ThreeBandEq::new(sr),
                     comp: SoftCompressor::new(sr),
                     denoise_fade_start: None,
+                    smooth_gain: tr.gain,
+                    smooth_pan_l: tr.pan_l,
+                    smooth_pan_r: tr.pan_r,
+                    params_primed: true,
                 });
             }
         }
@@ -234,12 +245,39 @@ impl MixChain {
                     }
                 }
 
-                let (gl, gr) = (tr.pan_l, tr.pan_r);
+                let (gain, gl, gr) = if let Some(dsp) = &mut track_dsp {
+                    if !dsp.params_primed {
+                        dsp.smooth_gain = tr.gain;
+                        dsp.smooth_pan_l = tr.pan_l;
+                        dsp.smooth_pan_r = tr.pan_r;
+                        dsp.params_primed = true;
+                    } else {
+                        let a = self.param_smooth_alpha;
+                        if (dsp.smooth_gain - tr.gain).abs() > 1e-6 {
+                            dsp.smooth_gain += (tr.gain - dsp.smooth_gain) * a;
+                        } else {
+                            dsp.smooth_gain = tr.gain;
+                        }
+                        if (dsp.smooth_pan_l - tr.pan_l).abs() > 1e-6 {
+                            dsp.smooth_pan_l += (tr.pan_l - dsp.smooth_pan_l) * a;
+                        } else {
+                            dsp.smooth_pan_l = tr.pan_l;
+                        }
+                        if (dsp.smooth_pan_r - tr.pan_r).abs() > 1e-6 {
+                            dsp.smooth_pan_r += (tr.pan_r - dsp.smooth_pan_r) * a;
+                        } else {
+                            dsp.smooth_pan_r = tr.pan_r;
+                        }
+                    }
+                    (dsp.smooth_gain, dsp.smooth_pan_l, dsp.smooth_pan_r)
+                } else {
+                    (tr.gain, tr.pan_l, tr.pan_r)
+                };
 
                 if tr.fx_bypass {
                     // Track FX explicitly OFF -> 100% raw dry audio, bypasses global & custom FX
                     if s != 0.0 {
-                        let g = s * tr.gain;
+                        let g = s * gain;
                         direct_l += g * gl;
                         direct_r += g * gr;
                     }
@@ -256,7 +294,7 @@ impl MixChain {
                                     out_track_gr.max(tr_dsp.comp.last_gain_reduction_db());
                             }
                         }
-                        let g = s * tr.gain;
+                        let g = s * gain;
                         let tl = g * gl;
                         let tr_val = g * gr;
                         if tr.reverb.enabled && tr.reverb.mix > REVERB_ACTIVE_THRESHOLD {
@@ -272,7 +310,7 @@ impl MixChain {
                 } else {
                     // Track feeds Global FX bus
                     if s != 0.0 {
-                        let g = s * tr.gain;
+                        let g = s * gain;
                         global_l += g * gl;
                         global_r += g * gr;
                     }
@@ -296,13 +334,8 @@ impl MixChain {
                 r = self.master_eq_r.process(r, master_fx.eq);
             }
             if master_fx.compressor.enabled {
-                l = self.master_comp_l.process(l, master_fx.compressor);
-                r = self.master_comp_r.process(r, master_fx.compressor);
-                let gr = self
-                    .master_comp_l
-                    .last_gain_reduction_db()
-                    .max(self.master_comp_r.last_gain_reduction_db());
-                *out_master_gr = out_master_gr.max(gr);
+                (l, r) = self.master_comp.process_stereo(l, r, master_fx.compressor);
+                *out_master_gr = out_master_gr.max(self.master_comp.last_gain_reduction_db());
             }
             (l, r)
         } else {

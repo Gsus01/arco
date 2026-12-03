@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use super::transport::{TransportMode, transition_mode};
 use super::{EngineShared, LoadedTrack};
 use crate::audio::fx::chain::{MasterFxParams, MixChain};
+use crate::audio::{LowPassBiquad, cubic_hermite, soft_limit};
 use crate::error::{AppError, AppResult};
 use crate::metronome::{MetronomeParams, sample_at};
 use crate::project::PROJECT_SAMPLE_RATE;
@@ -89,7 +90,7 @@ fn render_stereo_frame(
             }
 
             *playhead += 1;
-            (out_l.clamp(-1.0, 1.0), out_r.clamp(-1.0, 1.0))
+            (soft_limit(out_l), soft_limit(out_r))
         }
     }
 }
@@ -108,16 +109,40 @@ pub(crate) struct OutputRenderer {
     dsp: MixChain,
     was_rendering_audio: bool,
     frac_accum: f64,
-    last_l: f32,
-    last_r: f32,
+    resamp_primed: bool,
+    ring_l: [f32; 4],
+    ring_r: [f32; 4],
+    aa_l: Option<(LowPassBiquad, LowPassBiquad)>,
+    aa_r: Option<(LowPassBiquad, LowPassBiquad)>,
+    img_l: Option<(LowPassBiquad, LowPassBiquad)>,
+    img_r: Option<(LowPassBiquad, LowPassBiquad)>,
 }
 
 impl OutputRenderer {
     pub(crate) fn new(shared: Arc<EngineShared>, out_ch: usize, out_sr: u32) -> Self {
+        let safe_sr = out_sr.max(1);
+        let aa_pair = if safe_sr < PROJECT_SAMPLE_RATE {
+            let fc = safe_sr as f32 * 0.44;
+            Some((
+                LowPassBiquad::new(PROJECT_SAMPLE_RATE, fc),
+                LowPassBiquad::new(PROJECT_SAMPLE_RATE, fc),
+            ))
+        } else {
+            None
+        };
+        let img_pair = if safe_sr > PROJECT_SAMPLE_RATE {
+            let fc = PROJECT_SAMPLE_RATE as f32 * 0.45;
+            Some((
+                LowPassBiquad::new(safe_sr, fc),
+                LowPassBiquad::new(safe_sr, fc),
+            ))
+        } else {
+            None
+        };
         Self {
             shared,
             out_ch: out_ch.max(1),
-            step_ratio: PROJECT_SAMPLE_RATE as f64 / out_sr.max(1) as f64,
+            step_ratio: PROJECT_SAMPLE_RATE as f64 / safe_sr as f64,
             cached_version: u64::MAX,
             cached_sel_version: u64::MAX,
             cached_tracks: Arc::new(Vec::new()),
@@ -126,12 +151,42 @@ impl OutputRenderer {
             dsp: MixChain::new(PROJECT_SAMPLE_RATE),
             was_rendering_audio: false,
             frac_accum: 0.0,
-            last_l: 0.0,
-            last_r: 0.0,
+            resamp_primed: false,
+            ring_l: [0.0; 4],
+            ring_r: [0.0; 4],
+            aa_l: aa_pair,
+            aa_r: aa_pair,
+            img_l: img_pair,
+            img_r: img_pair,
+        }
+    }
+
+    fn reset_resampler(&mut self) {
+        self.frac_accum = 0.0;
+        self.resamp_primed = false;
+        self.ring_l = [0.0; 4];
+        self.ring_r = [0.0; 4];
+        for (a, b) in [
+            &mut self.aa_l,
+            &mut self.aa_r,
+            &mut self.img_l,
+            &mut self.img_r,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            a.reset();
+            b.reset();
         }
     }
 
     pub(crate) fn render<T: Copy>(&mut self, data: &mut [T], to_sample: impl Fn(f32) -> T) {
+        let reset = self.shared.reverb_reset.swap(false, Ordering::AcqRel);
+        if reset {
+            self.dsp.reset();
+            self.reset_resampler();
+        }
+
         let Self {
             shared,
             out_ch,
@@ -144,17 +199,17 @@ impl OutputRenderer {
             dsp,
             was_rendering_audio,
             frac_accum,
-            last_l,
-            last_r,
+            resamp_primed,
+            ring_l,
+            ring_r,
+            aa_l,
+            aa_r,
+            img_l,
+            img_r,
         } = self;
         let shared: &EngineShared = shared;
         let out_ch = *out_ch;
         let step_ratio = *step_ratio;
-
-        let reset = shared.reverb_reset.swap(false, Ordering::AcqRel);
-        if reset {
-            dsp.reset();
-        }
 
         let mut sel_dirty = false;
         let mut mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
@@ -193,6 +248,10 @@ impl OutputRenderer {
         }
 
         if mode == TransportMode::Stopped {
+            *resamp_primed = false;
+            *frac_accum = 0.0;
+            *ring_l = [0.0; 4];
+            *ring_r = [0.0; 4];
             data.fill(to_sample(0.0));
             shared.output_peak_l_bits.store(0, Ordering::Relaxed);
             shared.output_peak_r_bits.store(0, Ordering::Relaxed);
@@ -220,48 +279,68 @@ impl OutputRenderer {
         let mut track_gr = 0.0_f32;
         let mut master_gr = 0.0_f32;
 
+        let mut next_source_frame = || {
+            let (mut sl, mut sr) = render_stereo_frame(
+                shared,
+                tracks,
+                dsp,
+                selected_idx,
+                &mut mode,
+                &mut playhead,
+                &mut preview_playhead,
+                &mut pre_delay_rem,
+                metro_enabled,
+                &metro_params,
+                any_solo,
+                &master_fx,
+                &mut track_gr,
+                &mut master_gr,
+            );
+            if let Some((a, b)) = aa_l {
+                sl = b.process(a.process(sl));
+            }
+            if let Some((a, b)) = aa_r {
+                sr = b.process(a.process(sr));
+            }
+            (sl, sr)
+        };
+
         for frame in data.chunks_exact_mut(out_ch) {
             let (l, r) = if identity_rate {
-                render_stereo_frame(
-                    shared,
-                    tracks,
-                    dsp,
-                    selected_idx,
-                    &mut mode,
-                    &mut playhead,
-                    &mut preview_playhead,
-                    &mut pre_delay_rem,
-                    metro_enabled,
-                    &metro_params,
-                    any_solo,
-                    &master_fx,
-                    &mut track_gr,
-                    &mut master_gr,
-                )
+                next_source_frame()
             } else {
+                if !*resamp_primed {
+                    let (l0, r0) = next_source_frame();
+                    let (l1, r1) = next_source_frame();
+                    let (l2, r2) = next_source_frame();
+                    *ring_l = [l0, l0, l1, l2];
+                    *ring_r = [r0, r0, r1, r2];
+                    *frac_accum = 0.0;
+                    *resamp_primed = true;
+                }
+                let t = *frac_accum as f32;
+                let mut ol = cubic_hermite(ring_l[0], ring_l[1], ring_l[2], ring_l[3], t);
+                let mut or = cubic_hermite(ring_r[0], ring_r[1], ring_r[2], ring_r[3], t);
+                if let Some((a, b)) = img_l {
+                    ol = b.process(a.process(ol));
+                }
+                if let Some((a, b)) = img_r {
+                    or = b.process(a.process(or));
+                }
                 *frac_accum += step_ratio;
                 while *frac_accum >= 1.0 {
-                    let (nl, nr) = render_stereo_frame(
-                        shared,
-                        tracks,
-                        dsp,
-                        selected_idx,
-                        &mut mode,
-                        &mut playhead,
-                        &mut preview_playhead,
-                        &mut pre_delay_rem,
-                        metro_enabled,
-                        &metro_params,
-                        any_solo,
-                        &master_fx,
-                        &mut track_gr,
-                        &mut master_gr,
-                    );
-                    *last_l = nl;
-                    *last_r = nr;
+                    let (nl, nr) = next_source_frame();
+                    ring_l[0] = ring_l[1];
+                    ring_l[1] = ring_l[2];
+                    ring_l[2] = ring_l[3];
+                    ring_l[3] = nl;
+                    ring_r[0] = ring_r[1];
+                    ring_r[1] = ring_r[2];
+                    ring_r[2] = ring_r[3];
+                    ring_r[3] = nr;
                     *frac_accum -= 1.0;
                 }
-                (*last_l, *last_r)
+                (soft_limit(ol), soft_limit(or))
             };
 
             peak_l = peak_l.max(l.abs());
@@ -454,6 +533,46 @@ mod tests {
         r.render(&mut buf, |s| s);
         assert!(buf.iter().all(|&s| s == 0.0));
         assert_eq!(shared.playhead.load(Ordering::Acquire), 512);
+    }
+
+    #[test]
+    fn renderer_resamples_48k_to_44k1_cleanly_without_aliasing_harmonics() {
+        let shared = Arc::new(EngineShared::new());
+        let freq = 2_000.0_f64;
+        let sine: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (std::f64::consts::TAU * freq * i as f64 / 48_000.0).sin() as f32)
+            .collect();
+        let mut tr = tone_track("sine", 1);
+        tr.samples = Arc::new(sine);
+        *shared.tracks.lock().unwrap() = Arc::new(vec![tr]);
+        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.metronome_enabled.store(false, Ordering::Relaxed);
+        shared
+            .mode
+            .store(TransportMode::Playing as u8, Ordering::Release);
+
+        // Render at 44.1 kHz (non-identity rate where ZOH previously created ~-18 dB phantom tones)
+        let out_sr = 44_100_u32;
+        let mut r = OutputRenderer::new(Arc::clone(&shared), 1, out_sr);
+        let mut buf = vec![0.0_f32; 8820]; // 200 ms = 400 exact cycles at 2 kHz
+        r.render(&mut buf, |s| s);
+
+        let slice = &buf[2205..6615]; // 4410 samples = 200 exact cycles at 2 kHz @ 44.1 kHz
+        let n = slice.len() as f64;
+        let (mut re, mut im, mut total_pow) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (i, &s) in slice.iter().enumerate() {
+            let x = s as f64;
+            let ang = std::f64::consts::TAU * freq * i as f64 / out_sr as f64;
+            re += x * ang.cos();
+            im -= x * ang.sin();
+            total_pow += x * x;
+        }
+        let tone_pow = 2.0 * (re * re + im * im) / n;
+        let snr_db = 10.0 * (tone_pow / (total_pow - tone_pow).max(1e-12)).log10();
+        assert!(
+            snr_db > 50.0,
+            "expected >50 dB purity on 48k->44.1k output resample, got {snr_db:.1} dB"
+        );
     }
 
     #[test]

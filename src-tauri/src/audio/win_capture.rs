@@ -9,7 +9,7 @@ use wasapi::{
     StreamOption, WaveFormat, initialize_mta,
 };
 
-use crate::audio::{InputChannelMode, StreamingResampler, extract_channel};
+use crate::audio::{DcBlocker, InputChannelMode, StreamingResampler, extract_channel};
 use crate::project::PROJECT_SAMPLE_RATE;
 
 /// Handle to a dedicated Windows WASAPI capture thread that requests
@@ -147,9 +147,11 @@ where
                     {
                         let sr = mix_fmt.get_samplespersec();
                         let ch = mix_fmt.get_nchannels().max(1);
-                        let (_, min_period) =
+                        let (def_period, _) =
                             client.get_device_period().unwrap_or((100_000, 100_000));
-                        let buf_hns = min_period.max(100_000); // >= 10 ms
+                        // 50 ms ring headroom avoids WASAPI packet drops under UI load while
+                        // event-driven shared mode still wakes at every device period (~10 ms).
+                        let buf_hns = def_period.max(500_000);
 
                         // First try native mix format with autoconvert: false (strictest RAW)
                         let float_fmt = WaveFormat::new(
@@ -213,11 +215,11 @@ where
                         .map_err(|e| anyhow!("get_mixformat: {e}"))?;
                     let sr = mix_fmt.get_samplespersec();
                     let ch = mix_fmt.get_nchannels().max(1);
-                    let (_, min_period) = client.get_device_period().unwrap_or((100_000, 100_000));
+                    let (def_period, _) = client.get_device_period().unwrap_or((100_000, 100_000));
                     let float_fmt = WaveFormat::new(32, 32, SampleType::Float, sr as usize, ch as usize, None);
                     let mode_auto = StreamMode::EventsShared {
                         autoconvert: true,
-                        buffer_duration_hns: min_period.max(100_000),
+                        buffer_duration_hns: def_period.max(500_000),
                     };
                     client
                         .initialize_client(&float_fmt, Direction::Capture, mode_auto, None)
@@ -255,9 +257,11 @@ where
             let sample_bytes = kind.container_bytes();
             let bytes_per_frame = frame_bytes.max(in_ch * sample_bytes);
             let mut raw_buf = vec![0u8; bytes_per_frame * 8192];
+            let mut dc_blocker = DcBlocker::new(in_sr);
             let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
             let mut out_48k: Vec<f32> = Vec::with_capacity(4096);
             let mut frame_f32 = [0.0_f32; 16];
+            let mut warned_discontinuity = false;
 
             'capture: while !stop_clone.load(Ordering::Acquire) {
                 let _ = h_event.wait_for_event(50);
@@ -279,7 +283,7 @@ where
                     if raw_buf.len() < needed {
                         raw_buf.resize(needed, 0);
                     }
-                    let (frames_read, _info) = match capture_client.read_from_device(&mut raw_buf[..needed]) {
+                    let (frames_read, info) = match capture_client.read_from_device(&mut raw_buf[..needed]) {
                         Ok(res) => res,
                         Err(e) => {
                             eprintln!("[Arco] WASAPI read error ({e}); reopening");
@@ -289,6 +293,10 @@ where
                     };
                     if frames_read == 0 {
                         break;
+                    }
+                    if info.flags.data_discontinuity && !warned_discontinuity {
+                        warned_discontinuity = true;
+                        eprintln!("[Arco] WASAPI capture discontinuity detected");
                     }
 
                     let mode = get_channel_mode();
@@ -303,7 +311,7 @@ where
                             frame_f32[c] = kind.decode(&raw_buf[base + c * sample_bytes..]);
                         }
 
-                        let mono = extract_channel(&frame_f32[..ch_clamped], mode);
+                        let mono = dc_blocker.process(extract_channel(&frame_f32[..ch_clamped], mode));
                         let abs = mono.abs();
                         if abs > peak {
                             peak = abs;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::audio::denoise::denoise_audio;
 use crate::audio::fx::chain::{MasterFxParams, MixChain, MixTrack};
+use crate::audio::soft_limit;
 use crate::error::{AppError, AppResult};
 use crate::project::model::{
     ExportSummary, Project, Track, effective_denoise, project_master_fx, track_to_mix_track,
@@ -202,11 +203,13 @@ where
         }
         peak = target;
     } else if peak > 1.0 {
+        let mut new_peak = 0.0_f32;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l = l.tanh();
-            *r = r.tanh();
+            *l = soft_limit(*l);
+            *r = soft_limit(*r);
+            new_peak = new_peak.max(l.abs()).max(r.abs());
         }
-        peak = 1.0;
+        peak = new_peak;
     }
 
     on_progress(0.94, "Guardando WAV de 24 bits...");
@@ -282,11 +285,13 @@ pub fn export_single_track_wav(
         }
         peak = target;
     } else if peak > 1.0 {
+        let mut new_peak = 0.0_f32;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l = l.tanh();
-            *r = r.tanh();
+            *l = soft_limit(*l);
+            *r = soft_limit(*r);
+            new_peak = new_peak.max(l.abs()).max(r.abs());
         }
-        peak = 1.0;
+        peak = new_peak;
     }
 
     write_wav_i24_stereo(output_path, &left, &right, sr)?;

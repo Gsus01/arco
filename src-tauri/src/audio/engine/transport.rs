@@ -297,6 +297,17 @@ pub(crate) fn stop_recording(
     let mut aligned = cap.samples;
     aligned.drain(..latency_comp_samples);
     aligned.shrink_to_fit();
+
+    // Short 2 ms cosine edge micro-fades prevent clicks from trimming or stopping mid-bow.
+    let fade = (PROJECT_SAMPLE_RATE as usize / 500).min(aligned.len() / 2);
+    if fade > 0 {
+        let len = aligned.len();
+        for i in 0..fade {
+            let g = 0.5 * (1.0 - (std::f32::consts::PI * (i as f32 + 0.5) / fade as f32).cos());
+            aligned[i] *= g;
+            aligned[len - 1 - i] *= g;
+        }
+    }
     let take_id = Uuid::new_v4().to_string();
     let short_id = &take_id[..8];
     let file_name = format!("take_{}_{}.wav", cap.take_number, short_id);

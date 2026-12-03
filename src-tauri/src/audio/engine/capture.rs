@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::EngineShared;
 #[cfg(not(windows))]
-use crate::audio::{InputChannelMode, StreamingResampler, extract_channel};
+use crate::audio::{DcBlocker, InputChannelMode, StreamingResampler, extract_channel};
 use crate::error::{AppError, AppResult, lock_mutex};
 use crate::project::PROJECT_SAMPLE_RATE;
 
@@ -204,6 +204,7 @@ where
     T: cpal::SizedSample,
     f32: FromSample<T>,
 {
+    let mut dc_blocker = DcBlocker::new(in_sr);
     let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
     let shared_err = Arc::clone(&shared);
     let stream = device
@@ -224,18 +225,20 @@ where
                     for (dst, &src) in tmp[..ch].iter_mut().zip(&frame[..ch]) {
                         *dst = f32::from_sample(src);
                     }
-                    let mono = extract_channel(&tmp[..ch], mode);
+                    let mono = dc_blocker.process(extract_channel(&tmp[..ch], mode));
                     let abs = mono.abs();
                     if abs > peak {
                         peak = abs;
                     }
                     sq_sum += mono * mono;
                     count += 1;
-                    if capturing {
-                        resampler.push_sample(mono, |s| {
+                    // Always advance the resampler so its filter/cubic history stays warm across
+                    // takes and never injects stale samples when capture turns on.
+                    resampler.push_sample(mono, |s| {
+                        if capturing {
                             let _ = prod.try_push(s);
-                        });
-                    }
+                        }
+                    });
                 }
                 let rms = if count > 0 {
                     (sq_sum / count as f32).sqrt()

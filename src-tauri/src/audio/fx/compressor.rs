@@ -21,12 +21,13 @@ impl Default for CompressorSettings {
 }
 
 /// Smooth soft-knee musical compressor tuned for acoustic strings & piano.
-/// Uses an 18 ms attack (preserving natural bow articulation) and 140 ms release.
+/// Uses a linear-domain envelope follower (18 ms attack, 140 ms release) to avoid
+/// zero-crossing harmonic distortion on sustained acoustic notes.
 #[derive(Debug, Clone)]
 pub struct SoftCompressor {
     attack_coeff: f32,
     release_coeff: f32,
-    env_db: f32,
+    env_lin: f32,
     last_gr_db: f32,
 }
 
@@ -38,13 +39,13 @@ impl SoftCompressor {
         Self {
             attack_coeff,
             release_coeff,
-            env_db: -96.0,
+            env_lin: 0.0,
             last_gr_db: 0.0,
         }
     }
 
     pub fn reset(&mut self) {
-        self.env_db = -96.0;
+        self.env_lin = 0.0;
         self.last_gr_db = 0.0;
     }
 
@@ -55,40 +56,37 @@ impl SoftCompressor {
     }
 
     #[inline]
-    pub fn process(&mut self, sample: f32, settings: CompressorSettings) -> f32 {
-        if !settings.enabled {
-            self.last_gr_db = 0.0;
-            return sample;
-        }
-
+    fn compute_linear_gain(&mut self, detector_level: f32, settings: CompressorSettings) -> f32 {
         let amt = settings.amount.clamp(0.0, 1.0);
         if amt < 0.01 && settings.makeup_db.abs() < 0.05 {
             self.last_gr_db = 0.0;
-            return sample;
+            return 1.0;
         }
 
-        // Musical mapping: threshold -10 dB down to -28 dB, ratio 1.6:1 up to 4.2:1, knee 6 dB
+        // Musical mapping: threshold -10 dB down to -28 dB, ratio 1.5:1 up to 4.2:1, knee 6 dB
         let threshold_db = -10.0 - amt * 18.0;
         let ratio = 1.5 + amt * 2.7;
         let knee_db = 6.0_f32;
         let half_knee = knee_db * 0.5;
 
-        let level_db = if sample.abs() > 1e-5 {
-            20.0 * sample.abs().log10()
-        } else {
-            -100.0
-        };
-
-        // Smooth envelope detector in dB domain
-        let coeff = if level_db > self.env_db {
+        // Smooth envelope in linear amplitude domain so zero-crossings never pull the
+        // detector down to -100 dB and inject intermodulation harmonics.
+        let coeff = if detector_level > self.env_lin {
             self.attack_coeff
         } else {
             self.release_coeff
         };
-        self.env_db = coeff * self.env_db + (1.0 - coeff) * level_db;
+        let next_env = coeff * self.env_lin + (1.0 - coeff) * detector_level;
+        self.env_lin = if next_env < 1e-20 { 0.0 } else { next_env };
+
+        let env_db = if self.env_lin > 1e-5 {
+            20.0 * self.env_lin.log10()
+        } else {
+            -100.0
+        };
 
         // Soft-knee gain reduction computation
-        let over = self.env_db - threshold_db;
+        let over = env_db - threshold_db;
         let gr_db = if over <= -half_knee {
             0.0
         } else if over < half_knee {
@@ -103,8 +101,37 @@ impl SoftCompressor {
         // Gentle automatic makeup so toggling compressor doesn't drop perceived loudness
         let auto_makeup_db = amt * 2.8;
         let total_gain_db = -self.last_gr_db + auto_makeup_db + settings.makeup_db.clamp(-3.0, 6.0);
-        let lin_gain = 10.0_f32.powf(total_gain_db / 20.0);
+        10.0_f32.powf(total_gain_db / 20.0)
+    }
+
+    #[inline]
+    pub fn process(&mut self, sample: f32, settings: CompressorSettings) -> f32 {
+        if !settings.enabled {
+            self.last_gr_db = 0.0;
+            return sample;
+        }
+        let lin_gain = self.compute_linear_gain(sample.abs(), settings);
         (sample * lin_gain).clamp(-1.5, 1.5)
+    }
+
+    /// Stereo-linked compression: uses `max(|l|, |r|)` for a single shared detector so
+    /// panned instruments never shift or wobble the stereo image.
+    #[inline]
+    pub fn process_stereo(
+        &mut self,
+        left: f32,
+        right: f32,
+        settings: CompressorSettings,
+    ) -> (f32, f32) {
+        if !settings.enabled {
+            self.last_gr_db = 0.0;
+            return (left, right);
+        }
+        let lin_gain = self.compute_linear_gain(left.abs().max(right.abs()), settings);
+        (
+            (left * lin_gain).clamp(-1.5, 1.5),
+            (right * lin_gain).clamp(-1.5, 1.5),
+        )
     }
 }
 
@@ -130,5 +157,25 @@ mod tests {
             gr > 3.0 && gr < 20.0,
             "expected noticeable GR in dB, got {gr}"
         );
+    }
+
+    #[test]
+    fn stereo_linked_compressor_preserves_pan_ratio() {
+        let mut comp = SoftCompressor::new(48_000);
+        let cfg = CompressorSettings {
+            enabled: true,
+            amount: 0.65,
+            makeup_db: 0.0,
+        };
+        for i in 0..4800 {
+            let s = 0.7 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin();
+            let (ol, or) = comp.process_stereo(s, s * 0.25, cfg);
+            if ol.abs() > 0.01 {
+                assert!(
+                    (or / ol - 0.25).abs() < 1e-5,
+                    "stereo balance drifted: ol={ol}, or={or}"
+                );
+            }
+        }
     }
 }
