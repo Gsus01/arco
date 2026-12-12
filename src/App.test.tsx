@@ -2,9 +2,35 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./api";
-import type { FxProcessingEvent } from "./types";
+import type { FxProcessingEvent, ProjectSaveError } from "./types";
 
 describe("App integration (mock backend)", () => {
+  it("keeps a failed autosave visible until a successful retry", async () => {
+    const { projectDir } = await api.getWorkspaceState();
+    let report = (_error: ProjectSaveError) => {};
+    const listener = vi.spyOn(api, "onSaveError").mockImplementation(async (cb) => {
+      report = cb;
+      return () => {};
+    });
+    const retry = vi.spyOn(api, "retryProjectSave").mockRejectedValueOnce("Sin espacio");
+    try {
+      render(<App />);
+      await screen.findByTestId("track-count");
+      act(() => report({ projectDir: "otro", message: "Otro proyecto" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      act(() => report({ projectDir, message: "Error de disco" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("Error de disco");
+      fireEvent.click(screen.getByText("Reintentar"));
+      await screen.findByText(/Sin espacio/);
+      fireEvent.click(screen.getByText("Reintentar"));
+      await screen.findByText("Proyecto guardado.");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      listener.mockRestore();
+      retry.mockRestore();
+    }
+  });
+
   it("boots with multitrack demo, adds a track, and toggles Global FX", async () => {
     render(<App />);
 

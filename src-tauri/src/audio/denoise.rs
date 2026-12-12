@@ -49,7 +49,7 @@ impl Default for DenoiseSettings {
         Self {
             enabled: false,
             strength: 0.55,
-            high_pass_enabled: true,
+            high_pass_enabled: false,
             noise_profile: None,
             profile_meta: None,
             declip_enabled: false,
@@ -121,34 +121,14 @@ fn hann_window(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 2nd-order Butterworth high-pass filter at `cutoff_hz` (150 Hz removes mic rumble/AC hum
-/// while leaving violin's lowest string G3 = 196 Hz completely untouched).
+/// Retain the pre-STFT filter for projects saved with it enabled.
 pub fn apply_high_pass(samples: &[f32], sample_rate: u32, cutoff_hz: f32) -> Vec<f32> {
-    if samples.is_empty() || sample_rate == 0 {
+    if sample_rate == 0 {
         return samples.to_vec();
     }
-    let w0 = 2.0 * PI * cutoff_hz / sample_rate as f32;
-    let cos_w0 = w0.cos();
-    let alpha = w0.sin() / std::f32::consts::SQRT_2; // Q = 0.7071 (Butterworth)
-    let a0 = 1.0 + alpha;
-    let b0 = ((1.0 + cos_w0) * 0.5) / a0;
-    let b1 = -(1.0 + cos_w0) / a0;
-    let b2 = ((1.0 + cos_w0) * 0.5) / a0;
-    let a1 = (-2.0 * cos_w0) / a0;
-    let a2 = (1.0 - alpha) / a0;
-
-    let mut out = Vec::with_capacity(samples.len());
-    let (mut x1, mut x2, mut y1, mut y2) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-    for &x0 in samples {
-        let raw_y = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-        let y0 = if raw_y.abs() < 1e-20 { 0.0 } else { raw_y };
-        out.push(y0);
-        x2 = x1;
-        x1 = x0;
-        y2 = y1;
-        y1 = y0;
-    }
-    out
+    let mut hp = crate::audio::fx::eq::Biquad::identity();
+    hp.set_high_pass(sample_rate as f32, cutoff_hz);
+    samples.iter().map(|&s| hp.process(s)).collect()
 }
 
 /// Computes a stationary power-spectrum noise profile (1025 bins) from a silent room recording.
@@ -233,9 +213,15 @@ fn estimate_auto_noise_profile(
     }
 
     let mut indexed_energy: Vec<(usize, f32)> = Vec::with_capacity(num_frames);
-    for f in 0..num_frames {
-        forward_frame(fft, padded, window, f * HOP_SIZE, buf, scratch);
-        let energy = buf[..NUM_BINS].iter().map(|c| c.norm_sqr()).sum::<f32>();
+    // Exclude the zero-padded edges. Ranking by windowed energy needs no FFT.
+    let margin = FFT_SIZE / HOP_SIZE;
+    for f in margin..num_frames.saturating_sub(margin) {
+        let frame = &padded[f * HOP_SIZE..][..FFT_SIZE];
+        let energy = frame
+            .iter()
+            .zip(window)
+            .map(|(x, w)| (x * w).powi(2))
+            .sum::<f32>();
         if energy > 1e-10 {
             indexed_energy.push((f, energy));
         }
@@ -248,14 +234,16 @@ fn estimate_auto_noise_profile(
     indexed_energy.sort_by(|a, b| a.1.total_cmp(&b.1));
     let take_n = (indexed_energy.len() as f32 * 0.10).ceil().max(3.0) as usize;
     let take_n = take_n.min(indexed_energy.len());
+    let stride = take_n.div_ceil(128);
 
-    let mut frame_powers: Vec<Vec<f32>> = Vec::with_capacity(take_n);
-    for &(idx, _) in &indexed_energy[..take_n] {
+    let mut frame_powers: Vec<Vec<f32>> = Vec::with_capacity(take_n.div_ceil(stride));
+    for &(idx, _) in indexed_energy[..take_n].iter().step_by(stride) {
         forward_frame(fft, padded, window, idx * HOP_SIZE, buf, scratch);
         frame_powers.push(buf[..NUM_BINS].iter().map(|c| c.norm_sqr()).collect());
     }
 
     let mut profile = vec![0.0_f32; NUM_BINS];
+    let take_n = frame_powers.len();
     let mut col = Vec::with_capacity(take_n);
     let mid = take_n / 2;
     for k in 0..NUM_BINS {
@@ -263,10 +251,22 @@ fn estimate_auto_noise_profile(
         for fp in &frame_powers {
             col.push(fp[k]);
         }
-        col.sort_by(|a, b| a.total_cmp(b));
-        profile[k] = col[mid];
+        profile[k] = *col.select_nth_unstable_by(mid, f32::total_cmp).1;
     }
-    profile
+    // A held note can dominate even the quietest frames. Only trust broad noise
+    // in auto mode. A measured room profile can still remove narrow hum.
+    let mut local = [0.0; 17];
+    (0..NUM_BINS)
+        .map(|k| {
+            let band = &profile[k.saturating_sub(8)..(k + 9).min(NUM_BINS)];
+            let values = &mut local[..band.len()];
+            values.copy_from_slice(band);
+            let floor = *values
+                .select_nth_unstable_by(band.len() / 4, f32::total_cmp)
+                .1;
+            profile[k].min(4.0 * floor)
+        })
+        .collect()
 }
 
 /// Non-destructive musical spectral denoiser designed for acoustic violin:
@@ -322,11 +322,10 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
         ),
     };
 
-    // Musical parameters tuned to avoid eating violin overtones or creating watery chimes:
-    // - oversubtraction factor alpha: 0.8 .. 2.4
-    // - spectral floor beta: 0.35 (gentle) down to 0.06 (strong, ~-24 dB max attenuation)
+    // Let gentle settings approach unity continuously instead of immediately
+    // removing ~10 dB from quiet passages.
     let alpha = 0.8 + strength * 1.6;
-    let floor = (0.35 - strength * 0.29).clamp(0.06, 0.38);
+    let floor = 10.0_f32.powf(-24.0 * strength / 20.0);
 
     let mut prev_gain = vec![floor; NUM_BINS];
     let mut prev_gamma = vec![1.0_f32; NUM_BINS];
@@ -405,11 +404,12 @@ pub fn denoise_audio(samples: &[f32], sample_rate: u32, settings: &DenoiseSettin
     }
 
     let out_len = padded.len() - 2 * pad;
-    let mut result = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        result.push((out_padded[pad + i] * inv_ola_norm).clamp(-4.0, 4.0));
+    out_padded.copy_within(pad..pad + out_len, 0);
+    out_padded.truncate(out_len);
+    for value in &mut out_padded {
+        *value = (*value * inv_ola_norm).clamp(-4.0, 4.0);
     }
-    result
+    out_padded
 }
 
 /// Unified non-destructive restoration entry point: runs autoregressive de-clipping first
@@ -485,6 +485,29 @@ mod tests {
             max_peak_to_avg < 25.0,
             "unexpected narrowband musical-noise spike (peak/avg={max_peak_to_avg:.1})"
         );
+    }
+
+    #[test]
+    fn auto_profile_protects_notes_without_any_room_silence() {
+        let sr = 48_000;
+        let mut signal = lcg_noise(sr, 0.008);
+        for (i, sample) in signal.iter_mut().enumerate() {
+            let phase = 2.0 * PI * 196.0 * i as f32 / sr as f32;
+            *sample += 0.12 * phase.sin() + 0.05 * (phase * 2.0).sin();
+        }
+        let cleaned = denoise_audio(
+            &signal,
+            sr as u32,
+            &DenoiseSettings {
+                enabled: true,
+                strength: 0.65,
+                high_pass_enabled: false,
+                ..Default::default()
+            },
+        );
+        let energy = |data: &[f32]| data[4000..44000].iter().map(|x| x * x).sum::<f32>();
+        let ratio = (energy(&cleaned) / energy(&signal)).sqrt();
+        assert!(ratio > 0.94 && ratio < 1.01, "retained RMS {ratio}");
     }
 
     #[test]

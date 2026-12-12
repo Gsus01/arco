@@ -21,8 +21,8 @@ use crate::audio::AudioConfig;
 use crate::audio::engine::AudioEngine;
 use crate::error::lock_mutex_or_recover;
 use crate::project::{
-    Project, default_project, default_projects_root, ensure_project_dir, load_project,
-    project_json_path, save_project,
+    Project, default_project, default_projects_root, load_project, new_project_dir,
+    storage::create_project_file,
 };
 
 pub(crate) type DenoiseKey = (String, String);
@@ -121,6 +121,21 @@ impl Default for AppState {
     }
 }
 
+fn initial_project(root: &std::path::Path) -> (PathBuf, Project) {
+    let dir = root.join("MiArregloViolin");
+    if let Ok(project) = load_project(&dir) {
+        return (dir, project);
+    }
+    let project = default_project("Nuevo proyecto");
+    if create_project_file(&dir, &project).is_ok() {
+        return (dir, project);
+    }
+    // Never let autosave overwrite an unreadable or newer-format project.
+    let fresh = new_project_dir(root, "Nuevo proyecto");
+    let _ = create_project_file(&fresh, &project);
+    (fresh, project)
+}
+
 impl AppState {
     pub fn new() -> Self {
         Self::with_projects_root(default_projects_root())
@@ -129,17 +144,7 @@ impl AppState {
     /// Initializes application state rooted at `projects_root` (clean seam for mobile/Android
     /// app-scoped storage and isolated tests).
     pub fn with_projects_root(projects_root: PathBuf) -> Self {
-        let default_dir = projects_root.join("MiArregloViolin");
-        let _ = ensure_project_dir(&default_dir);
-
-        let project = if project_json_path(&default_dir).exists() {
-            load_project(&default_dir).unwrap_or_else(|_| default_project("Nuevo proyecto"))
-        } else {
-            let p = default_project("Nuevo proyecto");
-            let _ = save_project(&default_dir, &p);
-            p
-        };
-
+        let (default_dir, project) = initial_project(&projects_root);
         let engine = AudioEngine::new();
         let inner = Arc::new(AppStateInner {
             project_dir: Mutex::new(default_dir),
@@ -164,13 +169,14 @@ impl AppState {
 
 impl AppStateInner {
     pub fn workspace_snapshot(&self) -> WorkspaceState {
-        let p = lock_mutex_or_recover(&self.project).clone();
-        let project_dir = lock_mutex_or_recover(&self.project_dir)
-            .to_string_lossy()
-            .to_string();
+        let (project_dir, project) = {
+            let dir = lock_mutex_or_recover(&self.project_dir);
+            let p = lock_mutex_or_recover(&self.project);
+            (dir.to_string_lossy().to_string(), project_for_ui(&p))
+        };
         WorkspaceState {
             project_dir,
-            project: project_for_ui(&p),
+            project,
             audio_config: self.engine.get_config(),
         }
     }
@@ -179,5 +185,22 @@ impl AppStateInner {
         if let Some(h) = app {
             let _ = h.emit("arco:fx-processing", FxProcessingEvent { busy });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_default_is_not_an_autosave_target() {
+        let root = std::env::temp_dir().join(format!("arco_test_{}", uuid::Uuid::new_v4()));
+        let (dir, _) = initial_project(&root);
+        let file = dir.join("project.json");
+        std::fs::write(&file, "{").unwrap();
+        let (fresh, _) = initial_project(&root);
+        assert_ne!(dir, fresh);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "{");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

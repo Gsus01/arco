@@ -151,6 +151,17 @@ pub(crate) fn capture_noise_samples(
     shared: &EngineShared,
     duration_secs: f32,
 ) -> AppResult<Vec<f32>> {
+    // Only control threads take this lease. The audio callback never waits for it.
+    let _session = shared
+        .noise_session
+        .try_lock()
+        .map_err(|_| AppError::Audio("El micrófono está ocupado.".into()))?;
+    if lock_mutex(&shared.active_capture, "active_capture")?.is_some() {
+        return Err(AppError::Audio(
+            "Termina la toma antes de medir el ruido.".into(),
+        ));
+    }
+    super::transport::stop_playback(shared);
     shared.noise_capture_cancel.store(false, Ordering::Release);
     {
         let mut buf = lock_mutex(&shared.noise_capture_buf, "noise_capture_buf")?;
@@ -252,7 +263,7 @@ where
                 };
                 shared
                     .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
+                    .fetch_max(peak.to_bits(), Ordering::Relaxed);
                 shared
                     .input_rms_bits
                     .store(rms.to_bits(), Ordering::Relaxed);

@@ -1,9 +1,9 @@
-import React from "react";
-import { Plus } from "lucide-react";
+import React, { useLayoutEffect, useState } from "react";
+import { AudioLines, ListMusic, Plus } from "lucide-react";
 import type { TrackPatch } from "../api";
 import type { SavingTakeState } from "../hooks/useTelemetry";
 import type { Project, TelemetrySnapshot } from "../types";
-import { TRACK_COLORS } from "../utils/format";
+import { TRACK_COLORS, formatTime } from "../utils/format";
 import { TimelineBackdrop } from "./TimelineBackdrop";
 import { TimelineRuler } from "./TimelineRuler";
 import { TrackRow } from "./TrackRow";
@@ -65,6 +65,23 @@ export const TrackList: React.FC<TrackListProps> = ({
   onAddTrack,
   onSeek,
 }) => {
+  const [follow, setFollow] = useState(true);
+  const x = Math.round((telemetry.playheadSecs / visibleDuration) * laneWidthPx);
+  const moving = telemetry.mode === "playing" || isRecordingSession;
+  const anySolo = project.tracks.some((t) => t.solo && t.id !== telemetry.recordingTrackId);
+  const duration = Math.max(telemetry.totalDurationSecs, telemetry.recordingDurationSecs);
+  const headStyle = { transform: `translateX(${x}px)` };
+  const showHead = x >= 0 && x < laneWidthPx;
+
+  useLayoutEffect(() => {
+    const scroll = arrangementScrollRef.current;
+    if (!follow || !moving || !scroll || timelineZoom <= 1) return;
+    const width = scroll.clientWidth - headerWidth;
+    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + width - 2) {
+      scroll.scrollLeft = Math.max(0, x - width * 0.12);
+    }
+  }, [arrangementScrollRef, follow, moving, timelineZoom, x, headerWidth]);
+
   return (
     <>
       {/* Full-height draggable column splitter between Track Headers and Waveforms */}
@@ -80,32 +97,48 @@ export const TrackList: React.FC<TrackListProps> = ({
       {/* Single Scroll Container: Sticky Top Ruler + Sticky Left Headers + Synchronized Horizontal Zoom */}
       <div className="arrangement-scroll" ref={arrangementScrollRef}>
         <div
-          className="arrangement-content"
+          className={`arrangement-content${isRecordingSession ? " recording" : ""}`}
           style={{ width: headerWidth + laneWidthPx }}
         >
           <div className="timeline-header-row">
             <div className="tracks-sidebar-head">
               <span className="sidebar-count" data-testid="track-count">
+                <ListMusic size={15} aria-hidden="true" />
                 {project.tracks.length}{" "}
                 {project.tracks.length === 1 ? "pista" : "pistas"}
               </span>
-              {timelineZoom > 1.02 && (
-                <button
-                  className="zoom-reset-chip"
-                  onClick={onResetZoom}
-                  title="Ajustar toda la línea de tiempo a la ventana"
-                >
-                  {Math.round(timelineZoom * 100)}%
-                </button>
+              {timelineZoom <= 1 ? (
+                <span className="sidebar-duration" title="Duración">
+                  {formatTime(duration)}
+                </span>
+              ) : (
+                <div className="timeline-tools">
+                  <button
+                    className="follow-playhead"
+                    aria-label="Seguir cabezal"
+                    title="Seguir el cabezal al reproducir o grabar"
+                    aria-pressed={follow}
+                    onClick={() => setFollow(!follow)}
+                  >
+                    <AudioLines size={16} />
+                  </button>
+                  <button
+                    className="zoom-reset-chip"
+                    onClick={onResetZoom}
+                    title="Ajustar toda la línea de tiempo a la ventana"
+                  >
+                    {Math.round(timelineZoom * 100)}%
+                  </button>
+                </div>
               )}
             </div>
             <div
               className="timeline-ruler-wrap"
               style={{ width: laneWidthPx, minWidth: laneWidthPx }}
             >
+              {showHead && <div className="playhead cap" style={headStyle} aria-hidden="true" />}
               <TimelineRuler
                 visibleDuration={visibleDuration}
-                playheadSecs={telemetry.playheadSecs}
                 bpm={project.bpm}
                 beatsPerBar={project.beatsPerBar}
                 isRecording={isRecordingSession}
@@ -115,6 +148,7 @@ export const TrackList: React.FC<TrackListProps> = ({
           </div>
 
           <main className="arrangement-area">
+            {showHead && <div className="playhead" style={headStyle} aria-hidden="true" />}
             {project.tracks.map((track, idx) => {
               const isRecordingThis =
                 isRecordingSession && telemetry.recordingTrackId === track.id;
@@ -126,12 +160,12 @@ export const TrackList: React.FC<TrackListProps> = ({
                   project={project}
                   index={idx}
                   accentColor={TRACK_COLORS[idx % TRACK_COLORS.length]}
+                  inaudible={anySolo ? !track.solo : track.muted}
                   selected={selectedTrackId === track.id}
                   isEditingFx={fxTarget === track.id}
                   isRecordingThis={isRecordingThis}
                   isSavingThis={isSavingThis}
                   anyRecording={isRecordingSession || Boolean(savingTake)}
-                  playheadSecs={telemetry.playheadSecs}
                   visibleDuration={visibleDuration}
                   laneWidthPx={laneWidthPx}
                   trackHeightPx={trackHeight}
@@ -150,8 +184,6 @@ export const TrackList: React.FC<TrackListProps> = ({
                       ? telemetry.recordingPeaks
                       : NO_PEAKS
                   }
-                  bpm={project.bpm}
-                  beatsPerBar={project.beatsPerBar}
                   onSelect={onSelectTrack}
                   onOpenTrackFx={onOpenTrackFx}
                   onOpenTakeVideo={onOpenTakeVideo}
@@ -171,7 +203,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                   className="add-track-dock-btn"
                   data-testid="add-track-btn"
                   onClick={onAddTrack}
-                  disabled={isRecordingSession}
+                  disabled={isRecordingSession || Boolean(savingTake)}
                   title="Añadir pista (N)"
                 >
                   <Plus size={14} />
@@ -181,7 +213,6 @@ export const TrackList: React.FC<TrackListProps> = ({
               <TimelineBackdrop
                 laneWidthPx={laneWidthPx}
                 visibleDuration={visibleDuration}
-                playheadSecs={telemetry.playheadSecs}
                 bpm={project.bpm}
                 beatsPerBar={project.beatsPerBar}
                 isRecording={isRecordingSession}

@@ -42,6 +42,7 @@ export default function App() {
   const [showExport, setShowExport] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [previewTrackId, setPreviewTrackId] = useState<string | null>(null);
   const compactLayout = useMediaQuery(COMPACT_QUERY);
   const narrowLayout = useMediaQuery(SHEET_FX_QUERY);
@@ -66,10 +67,12 @@ export default function App() {
   }, []);
 
   const prefs = useUiPreferences();
-  const headerWidth = compactLayout ? COMPACT_HEADER_WIDTH : prefs.headerWidth;
-  const trackHeight = compactLayout
-    ? Math.max(prefs.trackHeight, COMPACT_MIN_TRACK_HEIGHT)
-    : prefs.trackHeight;
+  const touch = useMediaQuery("(pointer: coarse)");
+  const headerWidth = compactLayout
+    ? COMPACT_HEADER_WIDTH
+    : Math.max(touch ? 344 : 232, prefs.headerWidth);
+  const minHeight = compactLayout ? COMPACT_MIN_TRACK_HEIGHT : touch ? 152 : 72;
+  const trackHeight = Math.max(prefs.trackHeight, minHeight);
   const fxPanelMode =
     narrowLayout || !platformCapabilities.supportsFloatingFx ? "sheet" : prefs.fxPanelMode;
   const {
@@ -83,11 +86,13 @@ export default function App() {
   } = useTelemetry();
 
   const handleProjectReset = useCallback(() => {
+    lastFxTargetRef.current = "global";
     setFxTarget(null);
     setPreviewTrackId(null);
   }, []);
 
   const handleTrackDeleted = useCallback((trackId: string) => {
+    if (lastFxTargetRef.current === trackId) lastFxTargetRef.current = "global";
     if (fxTargetRef.current === trackId) {
       setFxTarget(null);
     }
@@ -190,6 +195,25 @@ export default function App() {
     void ws.startOrStopRecord();
   }, [ws.startOrStopRecord]);
 
+  useEffect(() => {
+    if (!confirmDiscard) return;
+    if (!isRecordingSession) {
+      setConfirmDiscard(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setConfirmDiscard(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDiscard, isRecordingSession]);
+
+  const requestDiscard = () => {
+    if (telemetry.mode === "recording" && !confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    setConfirmDiscard(false);
+    void ws.discardRecord();
+  };
+
   const previewTrack = previewTrackId
     ? ws.project?.tracks.find((track) => track.id === previewTrackId)
     : undefined;
@@ -200,14 +224,9 @@ export default function App() {
   const previewAudioUrl = previewTake?.fileName
     ? api.getTakeAudioUrl(previewTake.fileName)
     : null;
-  const totalVideoTakes = ws.project
-    ? ws.project.tracks.reduce(
-        (sum, tr) => sum + tr.takes.filter((tk) => Boolean(tk.videoFileName)).length,
-        0
-      )
-    : 0;
-
   useKeyboardShortcuts({
+    showProjects,
+    onCloseProjects: handleCloseProjects,
     showCalibration,
     showExport,
     showTakeVideoPreview: Boolean(previewTake?.videoFileName),
@@ -227,7 +246,7 @@ export default function App() {
     setUiScale: prefs.setUiScale,
     onTogglePlay: ws.togglePlay,
     onStartOrStopRecord: ws.startOrStopRecord,
-    onDiscardRecord: ws.discardRecord,
+    onDiscardRecord: requestDiscard,
     onSeekZero: handleSeekZero,
     onStepBars: ws.stepBars,
     onUpdateProject: ws.updateProject,
@@ -299,6 +318,14 @@ export default function App() {
 
       <div className="workspace-body">
         <div className="workspace-stage">
+          {ws.saveError && (
+            <div className="save-error" role="alert">
+              <span>Falló el autoguardado. {ws.saveError}</span>
+              <button type="button" className="btn-secondary" onClick={ws.retrySave}>
+                Reintentar
+              </button>
+            </div>
+          )}
           <TrackList
             project={project}
             telemetry={telemetry}
@@ -338,7 +365,8 @@ export default function App() {
               inputPeak={telemetry.inputPeak}
               inputClip={telemetry.inputClip}
               onSave={handleToggleRecordDefault}
-              onDiscard={ws.discardRecord}
+              confirmDiscard={confirmDiscard}
+              onDiscard={requestDiscard}
             />
           )}
 
@@ -352,6 +380,7 @@ export default function App() {
 
         {fxTarget !== null && (
           <FxInspector
+            key={JSON.stringify([ws.projectDir, fxTarget])}
             project={project}
             targetTrack={targetTrack}
             targetTrackColor={targetColor}
@@ -372,12 +401,18 @@ export default function App() {
             onCaptureNoiseProfile={ws.captureNoiseProfile}
             onCancelNoiseCapture={ws.cancelNoiseCapture}
             onClearNoiseProfile={ws.clearNoiseProfile}
+            onTogglePlay={ws.togglePlay}
+            onRewind={handleSeekZero}
             onClose={handleCloseFx}
           />
         )}
       </div>
 
       <StatusBar
+        selectedTrackName={project.tracks.find((track) =>
+          track.id === (telemetry.recordingTrackId ?? ws.selectedTrackId)
+        )?.name ?? ""}
+        compact={compactLayout || touch}
         projectDir={ws.projectDir}
         statusMessage={ws.statusMessage}
         processingDenoise={processingDenoise}
@@ -412,7 +447,9 @@ export default function App() {
           latencyCompensationMs={project.latencyCompensationMs}
           videoUrl={previewVideoUrl}
           audioUrl={previewAudioUrl}
-          hasMultipleVideoTakes={totalVideoTakes > 1}
+          hasMultipleVideoTakes={project.tracks.some((track) =>
+            track.takes.some((take) => take.id !== previewTake.id && take.videoFileName)
+          )}
           onChangeSyncOffset={(offsetMs, applyToAll) =>
             void ws.setTakeVideoSyncOffset(previewTrack.id, previewTake.id, offsetMs, applyToAll)
           }

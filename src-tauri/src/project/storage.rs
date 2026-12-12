@@ -1,5 +1,6 @@
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::audio::resample_linear;
@@ -30,17 +31,37 @@ pub fn ensure_project_dir(dir: &Path) -> AppResult<()> {
     })
 }
 
+pub fn create_project_file(dir: &Path, project: &Project) -> AppResult<()> {
+    let json = serde_json::to_vec_pretty(project)?;
+    ensure_project_dir(dir)?;
+    let path = project_json_path(dir);
+    let mut file = fs::File::create_new(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            AppError::Project(
+                "Ya hay un proyecto en esa carpeta. Ábrelo o elige otra carpeta.".into(),
+            )
+        } else {
+            err.into()
+        }
+    })?;
+    if let Err(err) = file.write_all(&json) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 pub fn save_project(dir: &Path, project: &Project) -> AppResult<()> {
     ensure_project_dir(dir)?;
     let path = project_json_path(dir);
-    let tmp = dir.join("project.json.tmp");
-    let json = serde_json::to_string_pretty(project)?;
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, &path).or_else(|_| {
-        // On Windows, rename fails if target exists in some cases; fall back to direct overwrite.
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path)
-    })?;
+    let tmp = dir.join(format!("project.{}.tmp", uuid::Uuid::new_v4()));
+    let json = serde_json::to_vec_pretty(project)?;
+    // A failed replacement must leave the last good project intact.
+    if let Err(err) = fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -60,6 +81,16 @@ pub fn load_project(dir: &Path) -> AppResult<Project> {
     // Backfill peaks if missing on any take whose WAV exists on disk.
     for track in &mut project.tracks {
         for take in &mut track.takes {
+            if !crate::video::is_safe_take_file_name(&take.file_name)
+                || take
+                    .video_file_name
+                    .as_deref()
+                    .is_some_and(|name| !crate::video::is_safe_take_file_name(name))
+            {
+                return Err(AppError::Project(
+                    "Nombre de archivo de toma inválido.".into(),
+                ));
+            }
             if take.peaks.is_empty() {
                 let wav_path = takes_dir(dir).join(&take.file_name);
                 if wav_path.exists()
@@ -207,7 +238,35 @@ pub fn read_wav_mono(path: &Path, target_sr: u32) -> AppResult<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::default_project;
     use uuid::Uuid;
+
+    #[test]
+    fn creating_twice_never_replaces_an_existing_project() {
+        let dir = std::env::temp_dir().join(format!("arco_test_{}", Uuid::new_v4()));
+        create_project_file(&dir, &default_project("Original")).unwrap();
+        assert!(create_project_file(&dir, &default_project("Otro")).is_err());
+        assert_eq!(load_project(&dir).unwrap().name, "Original");
+        save_project(&dir, &default_project("Editado")).unwrap();
+        assert_eq!(load_project(&dir).unwrap().name, "Editado");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_paths_outside_the_take_folder_before_loading_audio() {
+        let dir = std::env::temp_dir().join(format!("arco_test_{}", Uuid::new_v4()));
+        ensure_project_dir(&dir).unwrap();
+        let mut project = serde_json::to_value(default_project("Prueba")).unwrap();
+        for name in ["../other.wav", "C:outside.wav", r"..\other.wav"] {
+            project["tracks"][0]["takes"] = serde_json::json!([{
+                "id": "a", "fileName": name, "name": "Toma", "durationSecs": 1,
+                "createdAt": 0, "peaks": []
+            }]);
+            fs::write(project_json_path(&dir), project.to_string()).unwrap();
+            assert!(matches!(load_project(&dir), Err(AppError::Project(_))));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn wav_roundtrip_and_peaks_work() {

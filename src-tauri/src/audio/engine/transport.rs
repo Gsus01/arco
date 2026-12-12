@@ -103,50 +103,13 @@ pub(crate) fn update_master_fx(
     master_eq: EqSettings,
     master_comp: CompressorSettings,
 ) {
-    shared.fx_bypass.store(fx_bypass, Ordering::Relaxed);
-
-    shared.reverb_enabled.store(rev.enabled, Ordering::Relaxed);
-    shared
-        .reverb_mix_bits
-        .store(rev.mix.clamp(0.0, 0.75).to_bits(), Ordering::Relaxed);
-    shared
-        .reverb_room_bits
-        .store(rev.room_size.clamp(0.1, 0.94).to_bits(), Ordering::Relaxed);
-    shared
-        .reverb_damp_bits
-        .store(rev.damping.clamp(0.0, 0.92).to_bits(), Ordering::Relaxed);
-
-    shared
-        .master_eq_enabled
-        .store(master_eq.enabled, Ordering::Relaxed);
-    shared.master_eq_low_bits.store(
-        master_eq.low_db.clamp(-6.0, 6.0).to_bits(),
-        Ordering::Relaxed,
-    );
-    shared.master_eq_mid_bits.store(
-        master_eq.mid_db.clamp(-6.0, 6.0).to_bits(),
-        Ordering::Relaxed,
-    );
-    shared.master_eq_high_bits.store(
-        master_eq.high_db.clamp(-6.0, 6.0).to_bits(),
-        Ordering::Relaxed,
-    );
-    shared.master_eq_deharsh_bits.store(
-        master_eq.deharsh.clamp(0.0, 1.0).to_bits(),
-        Ordering::Relaxed,
-    );
-
-    shared
-        .master_comp_enabled
-        .store(master_comp.enabled, Ordering::Relaxed);
-    shared.master_comp_amount_bits.store(
-        master_comp.amount.clamp(0.0, 1.0).to_bits(),
-        Ordering::Relaxed,
-    );
-    shared.master_comp_makeup_bits.store(
-        master_comp.makeup_db.clamp(-3.0, 6.0).to_bits(),
-        Ordering::Relaxed,
-    );
+    *crate::error::lock_mutex_or_recover(&shared.master_fx) =
+        crate::audio::fx::chain::MasterFxParams {
+            bypass: fx_bypass,
+            reverb: rev,
+            eq: master_eq,
+            compressor: master_comp,
+        };
 }
 
 pub(crate) fn seek_samples(shared: &EngineShared, sample_pos: i64) {
@@ -156,7 +119,8 @@ pub(crate) fn seek_samples(shared: &EngineShared, sample_pos: i64) {
 
 pub(crate) fn play(shared: &EngineShared) {
     let mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
-    if mode == TransportMode::Recording
+    if shared.noise_capture_enabled.load(Ordering::Acquire)
+        || mode == TransportMode::Recording
         || mode == TransportMode::CountingIn
         || mode == TransportMode::PreDelay
     {
@@ -190,7 +154,8 @@ pub(crate) fn stop_playback(shared: &EngineShared) {
 
 pub(crate) fn start_metronome_preview(shared: &EngineShared) {
     let mode = TransportMode::from_u8(shared.mode.load(Ordering::Acquire));
-    if mode == TransportMode::Recording
+    if shared.noise_capture_enabled.load(Ordering::Acquire)
+        || mode == TransportMode::Recording
         || mode == TransportMode::CountingIn
         || mode == TransportMode::PreDelay
     {
@@ -220,6 +185,14 @@ pub(crate) fn start_recording(
     pre_delay_secs: u8,
     count_in_bars: u8,
 ) -> AppResult<()> {
+    let _session = shared.noise_session.try_lock().map_err(|_| {
+        crate::error::AppError::Audio("Termina la medición de ruido antes de grabar.".into())
+    })?;
+    if lock_mutex(&shared.active_capture, "active_capture")?.is_some() {
+        return Err(crate::error::AppError::Audio(
+            "Ya hay una toma en curso.".into(),
+        ));
+    }
     stop_playback(shared);
 
     let latency_comp_samples =
@@ -347,6 +320,18 @@ pub(crate) fn stop_recording(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noise_measurement_cannot_interrupt_a_take_or_share_its_input() {
+        let shared = EngineShared::new();
+        let start = || start_recording(&shared, "violin".into(), PathBuf::new(), 1, 0.0, 0, 0);
+        let lease = shared.noise_session.lock().unwrap();
+        assert!(start().is_err());
+        drop(lease);
+        start().unwrap();
+        assert!(super::super::capture::capture_noise_samples(&shared, 0.0).is_err());
+        assert!(shared.capture_enabled.load(Ordering::Acquire));
+    }
 
     #[test]
     fn callback_transition_never_resurrects_a_stopped_session() {

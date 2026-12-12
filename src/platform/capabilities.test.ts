@@ -20,11 +20,13 @@ describe("detectPlatformCapabilities", () => {
       defaultFxMode: "sheet",
     });
 
+    expect(detectPlatformCapabilities("X11 Linux x86_64").hasRawInputToggle).toBe(false);
     const desktop = detectPlatformCapabilities(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
     );
     expect(desktop).toMatchObject({
       isMobile: false,
+      hasRawInputToggle: true,
       canPickDirectories: true,
       canShareFiles: false,
       hasKeyboardShortcuts: true,

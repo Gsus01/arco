@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::sync::TryLockError;
 use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter};
 
 use super::AppStateInner;
-use crate::error::{AppResult, lock_mutex_or_recover};
+use crate::error::{AppError, AppResult, lock_mutex_or_recover};
 use crate::project::{Project, save_project};
 
 impl AppStateInner {
@@ -28,10 +29,24 @@ impl AppStateInner {
         Ok(())
     }
 
-    /// Saves the latest in-memory project to disk. Concurrent requests coalesce: if another
-    /// thread is already flushing, it will also write the state this caller just produced.
-    pub fn save_current_project(&self) {
+    /// Mark edits before releasing the project lock, even if the worker has yet to start.
+    pub fn mark_dirty(&self) {
         self.save_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn report_save_failure(&self, app: &AppHandle, dir: &Path, error: &AppError) {
+        self.mark_dirty();
+        let _ = app.emit(
+            "arco:save-error",
+            serde_json::json!({
+                "projectDir": dir.to_string_lossy(),
+                "message": error.to_string(),
+            }),
+        );
+    }
+
+    /// Concurrent requests coalesce while one worker is flushing.
+    pub fn autosave(&self, app: &AppHandle) {
         loop {
             let guard = match self.save_mutex.try_lock() {
                 Ok(g) => g,
@@ -39,15 +54,19 @@ impl AppStateInner {
                 Err(TryLockError::WouldBlock) => return,
             };
             while self.save_dirty.swap(false, Ordering::AcqRel) {
-                let dir = lock_mutex_or_recover(&self.project_dir).clone();
-                let (latest, seq) = {
+                let (dir, latest, seq) = {
+                    let dir = lock_mutex_or_recover(&self.project_dir);
                     let p = lock_mutex_or_recover(&self.project);
                     (
+                        dir.clone(),
                         p.clone(),
                         self.snapshot_seq.fetch_add(1, Ordering::AcqRel) + 1,
                     )
                 };
-                let _ = self.write_snapshot(&dir, &latest, seq);
+                if let Err(error) = self.write_snapshot(&dir, &latest, seq) {
+                    self.report_save_failure(app, &dir, &error);
+                    return;
+                }
             }
             drop(guard);
             // A request may have arrived between our last check and releasing the lock.
@@ -55,5 +74,14 @@ impl AppStateInner {
                 return;
             }
         }
+    }
+
+    /// The caller holds save_mutex, project_dir and project (in that order).
+    pub fn flush_pending(&self, dir: &Path, project: &Project) -> AppResult<()> {
+        if self.save_dirty.load(Ordering::Acquire) {
+            self.save_locked_project(dir, project)?;
+            self.save_dirty.store(false, Ordering::Release);
+        }
+        Ok(())
     }
 }

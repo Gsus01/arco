@@ -55,6 +55,9 @@ fn open_streams(
     *out_slot = None;
     shared.input_active.store(false, Ordering::Release);
     shared.streams_lost.store(false, Ordering::Release);
+    shared.raw_active.store(false, Ordering::Release);
+    shared.input_peak_bits.store(0, Ordering::Relaxed);
+    shared.input_rms_bits.store(0, Ordering::Relaxed);
 
     shared
         .input_channel_mode
@@ -82,7 +85,7 @@ fn open_streams(
             move |peak, rms, clip_hits, samples_48k| {
                 shared_cb
                     .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
+                    .fetch_max(peak.to_bits(), Ordering::Relaxed);
                 shared_cb
                     .input_rms_bits
                     .store(rms.to_bits(), Ordering::Relaxed);
@@ -104,11 +107,14 @@ fn open_streams(
             },
         ) {
             Ok(stream) => {
+                shared
+                    .raw_active
+                    .store(stream.raw_active, Ordering::Release);
                 *in_slot = Some(InputStreamHandle::WasapiRaw(stream));
                 shared.input_active.store(true, Ordering::Release);
             }
             Err(e) => {
-                eprintln!("[Arco] WASAPI RAW capture unavailable ({e}); trying fallback");
+                eprintln!("[Arco] WASAPI capture unavailable ({e})");
             }
         }
     }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct EqSettings {
     pub enabled: bool,
     /// Low shelf at 220 Hz in dB [-6.0, +6.0] (body / wood warmth)
@@ -11,8 +11,11 @@ pub struct EqSettings {
     pub mid_db: f32,
     /// High shelf at 7.0 kHz in dB [-6.0, +6.0] (air / sheen)
     pub high_db: f32,
-    /// Dynamic bow-scrape de-harsh amount in [0.0, 1.0] targeting ~3.6 kHz stridency
-    #[serde(default)]
+    pub low_cut_hz: f32,
+    pub bell_hz: f32,
+    pub bell_q: f32,
+    pub bell_db: f32,
+    pub deharsh_hz: f32,
     pub deharsh: f32,
 }
 
@@ -23,13 +26,18 @@ impl Default for EqSettings {
             low_db: 0.0,
             mid_db: 0.0,
             high_db: 0.0,
+            low_cut_hz: 0.0,
+            bell_hz: 600.0,
+            bell_q: 2.0,
+            bell_db: 0.0,
+            deharsh_hz: 3600.0,
             deharsh: 0.0,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Biquad {
+pub(crate) struct Biquad {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -40,7 +48,7 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn identity() -> Self {
+    pub(crate) fn identity() -> Self {
         Self {
             b0: 1.0,
             b1: 0.0,
@@ -59,7 +67,7 @@ impl Biquad {
 
     /// Transposed Direct Form II biquad (numerically clean in f32).
     #[inline]
-    fn process(&mut self, x: f32) -> f32 {
+    pub(crate) fn process(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
         let next_z1 = self.b1 * x - self.a1 * y + self.z2;
         let next_z2 = self.b2 * x - self.a2 * y;
@@ -167,203 +175,219 @@ impl Biquad {
         self.a1 = (-2.0 * cos_w) / a0;
         self.a2 = (1.0 - alpha) / a0;
     }
+    pub(crate) fn set_high_pass(&mut self, sr: f32, freq: f32) {
+        let w = 2.0 * PI * freq / sr;
+        let alpha = w.sin() / std::f32::consts::SQRT_2;
+        let norm = 1.0 / (1.0 + alpha);
+        self.b0 = 0.5 * (1.0 + w.cos()) * norm;
+        self.b1 = -2.0 * self.b0;
+        self.b2 = self.b0;
+        self.a1 = -2.0 * w.cos() * norm;
+        self.a2 = (1.0 - alpha) * norm;
+    }
 }
 
-/// Real-time 3-band acoustic EQ (220 Hz shelf, 2.5 kHz bell, 7 kHz shelf) +
-/// optional dynamic bow-scrape de-harsh bell (3.6 kHz, Q=1.6) with smooth parameter tracking.
-/// Zero allocations in `process`.
+const CONTROL_INTERVAL: u8 = 16;
+
 #[derive(Debug, Clone)]
-pub struct ThreeBandEq {
-    sample_rate: f32,
-    smooth_alpha: f32,
+pub struct AcousticEq {
+    sr: f32,
+    hp: Biquad,
     low: Biquad,
+    bell: Biquad,
     mid: Biquad,
     high: Biquad,
-    deharsh_sc: Biquad,
-    deharsh_bell: Biquad,
-    sc_att: f32,
-    sc_rel: f32,
-    broad_att: f32,
-    broad_rel: f32,
-    env_sb: f32,
-    env_broad: f32,
-    last_low_db: f32,
-    last_mid_db: f32,
-    last_high_db: f32,
-    last_deharsh_db: f32,
-    deharsh_tick: u8,
-    was_enabled: bool,
-    primed: bool,
+    edge: Biquad,
+    env_band: f32,
+    env_full: f32,
+    attack: f32,
+    release: f32,
+    cut: f32,
+    target_cut: f32,
+    smooth: f32,
+    current: EqSettings,
+    tick: u8,
 }
 
-impl ThreeBandEq {
+impl AcousticEq {
     pub fn new(sample_rate: u32) -> Self {
         let sr = sample_rate.max(8000) as f32;
-        let mut deharsh_sc = Biquad::identity();
-        deharsh_sc.set_bandpass(sr, 3600.0, 1.6);
         Self {
-            sample_rate: sr,
-            // ~4 ms smoothing so live slider sweeps never click
-            smooth_alpha: 1.0 - (-1.0 / (0.004 * sr)).exp(),
+            sr,
+            hp: Biquad::identity(),
             low: Biquad::identity(),
+            bell: Biquad::identity(),
             mid: Biquad::identity(),
             high: Biquad::identity(),
-            deharsh_sc,
-            deharsh_bell: Biquad::identity(),
-            sc_att: (-1.0 / (0.005 * sr)).exp(),
-            sc_rel: (-1.0 / (0.120 * sr)).exp(),
-            broad_att: (-1.0 / (0.015 * sr)).exp(),
-            broad_rel: (-1.0 / (0.150 * sr)).exp(),
-            env_sb: 0.0,
-            env_broad: 0.0,
-            last_low_db: 0.0,
-            last_mid_db: 0.0,
-            last_high_db: 0.0,
-            last_deharsh_db: 0.0,
-            deharsh_tick: 0,
-            was_enabled: false,
-            primed: false,
+            edge: Biquad::identity(),
+            env_band: 0.0,
+            env_full: 0.0,
+            attack: 1.0 - (-1.0 / (0.008 * sr)).exp(),
+            release: 1.0 - (-1.0 / (0.105 * sr)).exp(),
+            cut: 0.0,
+            target_cut: 0.0,
+            smooth: 1.0 - (-(CONTROL_INTERVAL as f32) / (0.008 * sr)).exp(),
+            current: EqSettings::default(),
+            tick: 0,
         }
     }
 
     pub fn reset(&mut self) {
-        self.low.reset();
-        self.mid.reset();
-        self.high.reset();
-        self.deharsh_sc.reset();
-        self.deharsh_bell.reset();
-        self.env_sb = 0.0;
-        self.env_broad = 0.0;
-        self.last_deharsh_db = 0.0;
-        self.deharsh_tick = 0;
-        self.was_enabled = false;
-        self.primed = false;
+        self.current.enabled = false;
+        self.tick = 0;
+        self.env_band = 0.0;
+        self.env_full = 0.0;
+        self.cut = 0.0;
+        self.target_cut = 0.0;
+        for filter in [
+            &mut self.hp,
+            &mut self.low,
+            &mut self.mid,
+            &mut self.high,
+            &mut self.bell,
+            &mut self.edge,
+        ] {
+            filter.reset();
+        }
     }
 
-    pub fn update(&mut self, settings: EqSettings) {
-        let l = settings.low_db.clamp(-6.0, 6.0);
-        let m = settings.mid_db.clamp(-6.0, 6.0);
-        let h = settings.high_db.clamp(-6.0, 6.0);
-
-        if !self.primed {
-            self.primed = true;
-            if l.abs() >= 0.02 {
-                self.low.set_low_shelf(self.sample_rate, 220.0, l);
-            } else {
-                self.low.set_low_shelf(self.sample_rate, 220.0, 0.0);
+    fn update(&mut self, target: EqSettings) {
+        let c = &mut self.current;
+        let first = !c.enabled;
+        let step = |v: &mut f32, goal: f32| {
+            if !first && *v == goal {
+                return false;
             }
-            self.last_low_db = l;
-            self.mid.set_peaking(self.sample_rate, 2500.0, 1.1, m);
-            self.last_mid_db = m;
-            self.high.set_high_shelf(self.sample_rate, 7000.0, h);
-            self.last_high_db = h;
-            return;
-        }
-
-        let step = |cur: &mut f32, target: f32, alpha: f32| -> bool {
-            let diff = target - *cur;
-            if diff.abs() > 0.015 {
-                *cur += diff * alpha;
-                true
-            } else if (*cur - target).abs() > 0.0 {
-                *cur = target;
-                true
+            let delta = goal - *v;
+            *v = if first || delta.abs() < 0.01 {
+                goal
             } else {
-                false
-            }
+                *v + self.smooth * delta
+            };
+            true
         };
-
-        if step(&mut self.last_low_db, l, self.smooth_alpha) {
-            self.low
-                .set_low_shelf(self.sample_rate, 220.0, self.last_low_db);
+        c.enabled = true;
+        if step(&mut c.low_cut_hz, target.low_cut_hz.clamp(0.0, 200.0)) {
+            self.hp.set_high_pass(self.sr, c.low_cut_hz.max(20.0));
         }
-        if step(&mut self.last_mid_db, m, self.smooth_alpha) {
-            self.mid
-                .set_peaking(self.sample_rate, 2500.0, 1.1, self.last_mid_db);
+        if step(&mut c.low_db, target.low_db.clamp(-6.0, 6.0)) {
+            self.low.set_low_shelf(self.sr, 220.0, c.low_db);
         }
-        if step(&mut self.last_high_db, h, self.smooth_alpha) {
+        if step(&mut c.mid_db, target.mid_db.clamp(-6.0, 6.0)) {
+            self.mid.set_peaking(self.sr, 2500.0, 1.1, c.mid_db);
+        }
+        if step(&mut c.high_db, target.high_db.clamp(-6.0, 6.0)) {
             self.high
-                .set_high_shelf(self.sample_rate, 7000.0, self.last_high_db);
+                .set_high_shelf(self.sr, 7000.0_f32.min(self.sr * 0.45), c.high_db);
         }
+        let max_hz = 8000.0_f32.min(self.sr * 0.45);
+        let moved = step(&mut c.bell_hz, target.bell_hz.clamp(120.0, max_hz));
+        let resized = step(&mut c.bell_q, target.bell_q.clamp(0.5, 8.0));
+        if step(&mut c.bell_db, target.bell_db.clamp(-12.0, 6.0)) || moved || resized {
+            self.bell
+                .set_peaking(self.sr, c.bell_hz, c.bell_q, c.bell_db);
+        }
+        if step(&mut c.deharsh_hz, target.deharsh_hz.clamp(1800.0, max_hz)) {
+            self.edge.set_bandpass(self.sr, c.deharsh_hz, 1.6);
+        }
+        // Relative detector keeps working on quiet microphones. Fade out at the noise floor.
+        let excess = (self.env_band / self.env_full.max(1e-6) - 0.20) * 2.5;
+        let gate = ((self.env_band - 0.001) / 0.005).clamp(0.0, 1.0);
+        self.target_cut = 0.47 * target.deharsh.clamp(0.0, 1.0) * excess.clamp(0.0, 1.0) * gate;
     }
 
     #[inline]
     pub fn process(&mut self, sample: f32, settings: EqSettings) -> f32 {
         if !settings.enabled {
-            if self.was_enabled {
+            if self.current.enabled {
                 self.reset();
             }
             return sample;
         }
-        if !self.was_enabled {
-            self.low.reset();
-            self.mid.reset();
-            self.high.reset();
-            self.deharsh_sc.reset();
-            self.deharsh_bell.reset();
-            self.env_sb = 0.0;
-            self.env_broad = 0.0;
-            self.last_deharsh_db = 0.0;
-            self.primed = false;
-            self.was_enabled = true;
+        if self.tick == 0 {
+            self.update(settings);
         }
-        self.update(settings);
-        let s = self.low.process(sample);
-        let s = self.mid.process(s);
-        let mut s = self.high.process(s);
-
-        let deharsh = settings.deharsh.clamp(0.0, 1.0);
-        if deharsh > 0.01 {
-            let sb = self.deharsh_sc.process(s).abs();
-            let sb_coeff = if sb > self.env_sb {
-                self.sc_att
+        self.tick = (self.tick + 1) % CONTROL_INTERVAL;
+        let mut s = sample;
+        if self.current.low_cut_hz > 0.0 {
+            let wet = (self.current.low_cut_hz / 20.0).min(1.0);
+            s += wet * (self.hp.process(s) - s);
+        }
+        s = self.low.process(s);
+        s = self.bell.process(s);
+        s = self.mid.process(s);
+        s = self.high.process(s);
+        // Subtract only the detected band. No filter coefficient jumps at note boundaries.
+        let band = self.edge.process(s);
+        let follow = |env: &mut f32, level: f32| {
+            let alpha = if level > *env {
+                self.attack
             } else {
-                self.sc_rel
+                self.release
             };
-            let next_sb = sb_coeff * self.env_sb + (1.0 - sb_coeff) * sb;
-            self.env_sb = if next_sb < 1e-20 { 0.0 } else { next_sb };
-
-            let br = s.abs();
-            let br_coeff = if br > self.env_broad {
-                self.broad_att
-            } else {
-                self.broad_rel
-            };
-            let next_br = br_coeff * self.env_broad + (1.0 - br_coeff) * br;
-            self.env_broad = if next_br < 1e-20 { 0.0 } else { next_br };
-
-            self.deharsh_tick = (self.deharsh_tick + 1) & 7;
-            if self.deharsh_tick == 0 {
-                // Trigger only when 3.6 kHz bow-scrape band rises above -34 dBFS (~0.02)
-                // AND exceeds 14% of broadband energy.
-                let ratio_excess = (self.env_sb / self.env_broad.max(0.02) - 0.14).max(0.0);
-                let level_gate = ((self.env_sb - 0.02) / 0.10).clamp(0.0, 1.0);
-                let drive = (ratio_excess * 2.5 * level_gate).clamp(0.0, 1.0);
-                let cut_db = -5.5 * deharsh * drive;
-                if (cut_db - self.last_deharsh_db).abs() > 0.08 {
-                    self.deharsh_bell
-                        .set_peaking(self.sample_rate, 3600.0, 1.6, cut_db);
-                    self.last_deharsh_db = cut_db;
-                }
+            *env += (level - *env) * alpha;
+            if *env < 1e-20 {
+                *env = 0.0;
             }
-            s = self.deharsh_bell.process(s);
-        } else if self.last_deharsh_db != 0.0 {
-            self.deharsh_bell
-                .set_peaking(self.sample_rate, 3600.0, 1.6, 0.0);
-            self.last_deharsh_db = 0.0;
+        };
+        follow(&mut self.env_band, band.abs());
+        follow(&mut self.env_full, s.abs());
+        self.cut += self.attack * (self.target_cut - self.cut);
+        if self.cut < 1e-20 {
+            self.cut = 0.0;
         }
-        s
+        s - self.cut * band
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn response(hz: f32, settings: EqSettings) -> f32 {
+        let mut eq = AcousticEq::new(48000);
+        let mut peak = 0.0_f32;
+        for i in 0..12000 {
+            let x = 0.02 * (2.0 * PI * hz * i as f32 / 48000.0).sin();
+            let y = eq.process(x, settings);
+            if i >= 8000 {
+                peak = peak.max(y.abs());
+            }
+        }
+        peak / 0.02
+    }
+
+    #[test]
+    fn low_cut_keeps_open_g_and_bell_is_selective() {
+        let eq = EqSettings {
+            enabled: true,
+            low_cut_hz: 90.0,
+            bell_hz: 630.0,
+            bell_db: -6.0,
+            bell_q: 4.0,
+            ..Default::default()
+        };
+        assert!(response(30.0, eq) < 0.12);
+        assert!(response(196.0, eq) > 0.96);
+        assert!((response(630.0, eq) - 0.50).abs() < 0.02);
+        assert!(response(2500.0, eq) > 0.98);
+    }
+
+    #[test]
+    fn adaptive_cut_works_with_quiet_inputs_and_moves_with_the_detector() {
+        let eq = EqSettings {
+            enabled: true,
+            deharsh: 1.0,
+            deharsh_hz: 4800.0,
+            ..Default::default()
+        };
+        assert!(response(4800.0, eq) < 0.60);
+        assert!(response(880.0, eq) > 0.99);
+    }
+
     #[test]
     fn eq_boosts_target_band_and_bypasses_cleanly() {
         let sr = 48_000_u32;
-        let mut eq = ThreeBandEq::new(sr);
+        let mut eq = AcousticEq::new(sr);
         let off = EqSettings::default();
         assert_eq!(eq.process(0.42, off), 0.42);
 
@@ -374,6 +398,7 @@ mod tests {
             mid_db: 6.0,
             high_db: 0.0,
             deharsh: 0.0,
+            ..Default::default()
         };
         let mut max_out = 0.0_f32;
         for i in 0..4800 {
@@ -394,13 +419,14 @@ mod tests {
     #[test]
     fn deharsh_attenuates_loud_3600hz_stridency_while_leaving_440hz_untouched() {
         let sr = 48_000_u32;
-        let mut eq = ThreeBandEq::new(sr);
+        let mut eq = AcousticEq::new(sr);
         let cfg = EqSettings {
             enabled: true,
             low_db: 0.0,
             mid_db: 0.0,
             high_db: 0.0,
             deharsh: 1.0,
+            ..Default::default()
         };
 
         // Warm 440 Hz tone at strong level: 3.6 kHz sidechain energy is ~0 => 0 dB cut.

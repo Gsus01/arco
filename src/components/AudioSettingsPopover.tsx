@@ -3,12 +3,16 @@ import { Activity, Headphones, Mic, RefreshCw } from "lucide-react";
 import { platformCapabilities, type ProjectSettingsPatch } from "../api";
 import type { AudioConfig, AudioDeviceList, InputChannelMode } from "../types";
 import { formatDbfs, linearToDb } from "../utils/format";
+import { InputCheck } from "./InputCheck";
 import { NumberStepper } from "./NumberStepper";
 
 interface AudioSettingsPopoverProps {
   audioConfig: AudioConfig;
   devices: AudioDeviceList;
   latencyCompensationMs: number;
+  inputActive: boolean;
+  rawActive: boolean;
+  stopped: boolean;
   inputPeak: number;
   inputRms: number;
   inputClip: boolean;
@@ -26,6 +30,9 @@ export const AudioSettingsPopover: React.FC<AudioSettingsPopoverProps> = React.m
     audioConfig,
     devices,
     latencyCompensationMs,
+    inputActive,
+    rawActive,
+    stopped,
     inputPeak,
     inputRms,
     inputClip,
@@ -86,12 +93,15 @@ export const AudioSettingsPopover: React.FC<AudioSettingsPopoverProps> = React.m
             />
           </div>
           <div className={`popover-hint ${hotLevel ? "headroom-warn" : ""}`}>
-            {inputClip
+            {!inputActive ? "Entrada inactiva. Comprueba el dispositivo y los permisos." : inputClip
               ? "El micrófono está saturando: baja la ganancia de entrada o aléjate un poco (apunta a -12 dBFS)."
               : peakDb > -3
               ? "Muy cerca de 0 dBFS: conviene bajar un poco la ganancia para los fortísimos."
-              : "Zona verde ideal para violín: -18 a -6 dBFS."}
+              : "Objetivo de pico al tocar fuerte · −18 a −6 dBFS"}
           </div>
+          {inputActive && stopped && (
+            <InputCheck key={JSON.stringify(audioConfig)} peak={inputPeak} rms={inputRms} />
+          )}
         </div>
 
         <div className="popover-section">
@@ -156,10 +166,12 @@ export const AudioSettingsPopover: React.FC<AudioSettingsPopoverProps> = React.m
                 </button>
               </div>
               <div className="popover-hint">
-                Omite el procesado automático de micrófono del sistema.
+                {audioConfig.rawInputMode && inputActive
+                  ? rawActive ? "WASAPI RAW activo." : "El dispositivo no aceptó RAW. Se usa la entrada estándar."
+                  : "Solicita al sistema una señal sin efectos de voz."}
               </div>
             </>
-          ) : (
+          ) : platformCapabilities.isMobile && (
             <div className="popover-hint" data-testid="android-audio-hint">
               AAudio en modo baja latencia, sin el procesado de voz del sistema. Los
               auriculares Bluetooth añaden mucha latencia: usa cable o USB-C para grabar.

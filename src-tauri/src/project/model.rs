@@ -214,6 +214,7 @@ pub fn clamp_reverb(rev: ReverbSettings) -> ReverbSettings {
         enabled: rev.enabled,
         mix: rev.mix.clamp(0.0, 0.70),
         room_size: rev.room_size.clamp(0.15, 0.92),
+        pre_delay_ms: rev.pre_delay_ms.clamp(0.0, 60.0),
         damping: rev.damping.clamp(0.0, 0.90),
     }
 }
@@ -224,6 +225,11 @@ pub fn clamp_eq(eq: EqSettings) -> EqSettings {
         low_db: eq.low_db.clamp(-6.0, 6.0),
         mid_db: eq.mid_db.clamp(-6.0, 6.0),
         high_db: eq.high_db.clamp(-6.0, 6.0),
+        low_cut_hz: eq.low_cut_hz.clamp(0.0, 200.0),
+        bell_hz: eq.bell_hz.clamp(120.0, 8000.0),
+        bell_q: eq.bell_q.clamp(0.5, 8.0),
+        bell_db: eq.bell_db.clamp(-12.0, 6.0),
+        deharsh_hz: eq.deharsh_hz.clamp(1800.0, 8000.0),
         deharsh: eq.deharsh.clamp(0.0, 1.0),
     }
 }
@@ -232,6 +238,9 @@ pub fn clamp_compressor(comp: CompressorSettings) -> CompressorSettings {
     CompressorSettings {
         enabled: comp.enabled,
         amount: comp.amount.clamp(0.0, 1.0),
+        input_db: comp.input_db.clamp(-12.0, 24.0),
+        attack_ms: comp.attack_ms.clamp(3.0, 80.0),
+        release_ms: comp.release_ms.clamp(45.0, 500.0),
         makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
     }
 }

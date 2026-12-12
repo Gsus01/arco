@@ -1,4 +1,5 @@
 import React, { useCallback } from "react";
+import { Pause, Play, SkipBack } from "lucide-react";
 import type { DenoisePatch, ProjectSettingsPatch, TrackFxPatch } from "../../api";
 import type {
   CompressorSettings,
@@ -9,11 +10,13 @@ import type {
   TelemetrySnapshot,
   Track,
 } from "../../types";
+import { linearToDb } from "../../utils/format";
 import { CompressorPanel } from "./CompressorPanel";
 import { DenoisePanel } from "./DenoisePanel";
 import { EqPanel } from "./EqPanel";
 import type { FxFloatRect, FxPanelMode } from "./fxHelpers";
 import { FxPanelContainer } from "./FxPanelContainer";
+import { SoundPresets } from "./SoundPresets";
 import { ReverbPanel } from "./ReverbPanel";
 
 export {
@@ -27,7 +30,7 @@ export {
 } from "./fxHelpers";
 
 // Order matches the child modules below (sheet mode shows one per tab).
-const FX_TAB_LABELS = ["Reverb", "Ruido", "EQ", "Compresor"] as const;
+const FX_TAB_LABELS = ["EQ", "Compresor", "Reverb", "Ruido"] as const;
 
 interface FxInspectorProps {
   project: Project;
@@ -50,6 +53,8 @@ interface FxInspectorProps {
   onCaptureNoiseProfile: (trackId?: string | null) => Promise<void>;
   onCancelNoiseCapture: () => void;
   onClearNoiseProfile: (trackId?: string | null) => Promise<void>;
+  onTogglePlay: () => void;
+  onRewind: () => void;
   onClose: () => void;
 }
 
@@ -74,8 +79,11 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
   onCaptureNoiseProfile,
   onCancelNoiseCapture,
   onClearNoiseProfile,
+  onTogglePlay,
+  onRewind,
   onClose,
 }) => {
+  const playing = telemetry.mode === "playing" || telemetry.mode === "metronomePreview";
   const isTrack = targetTrack !== null;
   const targetId: string | null = targetTrack ? targetTrack.id : null;
   const isCustomTrack = Boolean(targetTrack && targetTrack.fx.useCustom);
@@ -95,9 +103,12 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
     targetTrack && targetTrack.fx.useCustom
       ? telemetry.trackGrDb
       : telemetry.masterGrDb;
+  const activeTake = targetTrack?.takes.find((tk) => tk.id === targetTrack.activeTakeId);
+  const peakDb = activeTake?.peakDb ?? (activeTake
+    ? linearToDb(activeTake.peaks.reduce((peak, value) => Math.max(peak, value), 0))
+    : null);
   const activeTakeClippedSamples = targetTrack
-    ? targetTrack.takes.find((tk) => tk.id === targetTrack.activeTakeId)
-        ?.clippedSamples ?? 0
+    ? activeTake?.clippedSamples ?? 0
     : project.tracks.reduce((sum, tr) => {
         if (tr.fx.bypass || tr.fx.useCustom) return sum;
         const active = tr.takes.find((tk) => tk.id === tr.activeTakeId);
@@ -210,8 +221,42 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
       outputPeakL={telemetry.outputPeakL}
       outputPeakR={telemetry.outputPeakR}
       onClose={onClose}
+      guardGrDb={telemetry.guardGrDb}
+      transport={mode === "sheet" && !isRecordingSession && (
+        <>
+          <button type="button" className="icon-btn" aria-label="Volver al inicio" onClick={onRewind}>
+            <SkipBack size={16} />
+          </button>
+          <button type="button" className="icon-btn fx-listen" aria-label={playing ? "Pausar mezcla" : "Escuchar mezcla"} onClick={onTogglePlay}>
+            {playing ? <Pause size={17} /> : <Play size={17} />}
+          </button>
+        </>
+      )}
       tabLabels={FX_TAB_LABELS}
+      soundControls={
+        <SoundPresets
+          sound={{ eq, compressor: comp, reverb }}
+          disabled={!isPowerOn}
+          onApply={(next) => {
+            if (targetId) onUpdateTrackFx(targetId, { ...next, bypass: false });
+            else onUpdateProject({ masterEq: next.eq, masterCompressor: next.compressor, reverb: next.reverb });
+          }}
+        />
+      }
     >
+      <EqPanel
+        eq={eq}
+        accentColor={eqAccent}
+        bypassed={cardsDimmed}
+        onChange={updateEq}
+      />
+      <CompressorPanel
+        compressor={comp}
+        grDb={grDb}
+        peakDb={peakDb}
+        bypassed={cardsDimmed}
+        onChange={updateComp}
+      />
       <ReverbPanel
         reverb={reverb}
         bypassed={cardsDimmed}
@@ -229,18 +274,6 @@ export const FxInspector: React.FC<FxInspectorProps> = ({
         onCaptureNoiseProfile={onCaptureNoiseProfile}
         onCancelNoiseCapture={onCancelNoiseCapture}
         onClearNoiseProfile={onClearNoiseProfile}
-      />
-      <EqPanel
-        eq={eq}
-        accentColor={eqAccent}
-        bypassed={cardsDimmed}
-        onChange={updateEq}
-      />
-      <CompressorPanel
-        compressor={comp}
-        grDb={grDb}
-        bypassed={cardsDimmed}
-        onChange={updateComp}
       />
     </FxPanelContainer>
   );

@@ -1,15 +1,15 @@
 export const TRACK_COLORS = [
-  "#c98a4b",
-  "#5ea383",
-  "#5b8ec9",
-  "#b86b86",
-  "#b5a24a",
-  "#8b78c7",
+  "#62c6fa",
+  "#5bd6b1",
+  "#f2b66e",
+  "#c29afa",
+  "#fc8f9c",
+  "#b1d979",
 ] as const;
 
 export function formatTime(secs: number): string {
   const neg = secs < 0;
-  const abs = Math.abs(secs);
+  const abs = Math.round(Math.abs(secs) * 10) / 10;
   const mins = Math.floor(abs / 60);
   const rem = abs - mins * 60;
   return `${neg ? "-" : ""}${String(mins).padStart(2, "0")}:${rem

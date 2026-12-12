@@ -4,6 +4,8 @@ import { platformCapabilities } from "../platform/capabilities";
 
 interface StatusBarProps {
   projectDir: string;
+  selectedTrackName: string;
+  compact: boolean;
   statusMessage: string | null;
   processingDenoise: boolean;
   timelineZoom: number;
@@ -20,6 +22,8 @@ interface StatusBarProps {
 export const StatusBar: React.FC<StatusBarProps> = React.memo(
   ({
     projectDir,
+    selectedTrackName,
+    compact,
     statusMessage,
     processingDenoise,
     timelineZoom,
@@ -36,9 +40,11 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
       <footer className="statusbar" data-testid="status-bar">
         <div className="status-left" title={projectDir}>
           {statusMessage ? (
-            <span className="status-toast">{statusMessage}</span>
+            <span className="status-toast" aria-live="polite">{statusMessage}</span>
           ) : (
-            <span className="status-path">{projectDir}</span>
+            <span className="status-path">
+              {platformCapabilities.canPickDirectories ? projectDir : selectedTrackName}
+            </span>
           )}
         </div>
 
@@ -82,34 +88,38 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
             </button>
           </div>
 
-          <span className="view-sep" />
+          {!compact && (
+            <>
+              <span className="view-sep" />
 
-          {/* Vertical Track Height */}
-          <div className="view-control-group" title="Altura de pistas">
-            <button
-              className="view-mini-btn"
-              onClick={() => onChangeTrackHeight((h) => Math.max(72, h - 12))}
-              disabled={trackHeight <= 72}
-              title="Pistas más compactas"
-            >
-              <Minus size={11} />
-            </button>
-            <button
-              className="view-readout-btn icon-readout"
-              onClick={() => onChangeTrackHeight(98)}
-              title="Restablecer altura de pistas"
-            >
-              <MoveVertical size={11} />
-            </button>
-            <button
-              className="view-mini-btn"
-              onClick={() => onChangeTrackHeight((h) => Math.min(156, h + 12))}
-              disabled={trackHeight >= 156}
-              title="Pistas más altas"
-            >
-              <Plus size={11} />
-            </button>
-          </div>
+              {/* Vertical Track Height */}
+              <div className="view-control-group" title="Altura de pistas">
+                <button
+                  className="view-mini-btn"
+                  onClick={() => onChangeTrackHeight((h) => Math.max(72, h - 12))}
+                  disabled={trackHeight <= 72}
+                  title="Pistas más compactas"
+                >
+                  <Minus size={11} />
+                </button>
+                <button
+                  className="view-readout-btn icon-readout"
+                  onClick={() => onChangeTrackHeight(98)}
+                  title="Restablecer altura de pistas"
+                >
+                  <MoveVertical size={11} />
+                </button>
+                <button
+                  className="view-mini-btn"
+                  onClick={() => onChangeTrackHeight((h) => Math.min(156, h + 12))}
+                  disabled={trackHeight >= 156}
+                  title="Pistas más altas"
+                >
+                  <Plus size={11} />
+                </button>
+              </div>
+            </>
+          )}
 
           {platformCapabilities.canScaleUi && (
             <>

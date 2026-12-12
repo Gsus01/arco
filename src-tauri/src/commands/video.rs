@@ -4,10 +4,10 @@ use std::sync::Arc;
 use tauri::State;
 use uuid::Uuid;
 
+use super::tracks::remove_unused_file;
 use crate::error::{AppError, AppResult, lock_mutex};
 use crate::project::{Project, ensure_project_dir, takes_dir};
 use crate::state::{AppState, PendingVideoCapture, project_for_ui};
-use crate::video::is_safe_take_file_name;
 
 fn sanitize_video_extension(ext: &str) -> AppResult<&'static str> {
     match ext
@@ -37,9 +37,9 @@ pub async fn begin_video_capture(
         ensure_project_dir(&dir)?;
 
         let capture_id = Uuid::new_v4().to_string();
-        let file_name = format!("pending_video_{}.{}", &capture_id[..8], ext);
+        let file_name = format!("pending_video_{capture_id}.{ext}");
         let path = takes_dir(&dir).join(&file_name);
-        let file = File::create(&path)?;
+        let file = File::create_new(&path)?;
 
         let mut slot = lock_mutex(&inner.pending_video, "pending_video")?;
         if let Some(stale) = slot.take() {
@@ -130,7 +130,7 @@ pub async fn finish_video_capture(
             return Ok(project_for_ui(&p));
         };
 
-        let _ = pending.file.flush();
+        pending.file.flush()?;
         drop(pending.file);
 
         let size = fs::metadata(&pending.path).map(|m| m.len()).unwrap_or(0);
@@ -140,63 +140,41 @@ pub async fn finish_video_capture(
             return Ok(project_for_ui(&p));
         }
 
-        let dir = lock_mutex(&inner.project_dir, "project_dir")?.clone();
-        let short_id: String = take_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(8)
-            .collect();
-        let suffix = if short_id.is_empty() {
-            Uuid::new_v4().to_string()[..8].to_string()
-        } else {
-            short_id
-        };
-        let final_name = format!("take_video_{suffix}.{}", pending.extension);
-        if !is_safe_take_file_name(&final_name) {
-            let _ = fs::remove_file(&pending.path);
+        let dir = lock_mutex(&inner.project_dir, "project_dir")?;
+        if pending.path.parent() != Some(takes_dir(&dir).as_path()) {
             return Err(AppError::Project(
-                "Nombre de archivo de vídeo inválido.".to_string(),
+                "El proyecto cambió durante la captura.".into(),
             ));
         }
-
-        let final_path = takes_dir(&dir).join(&final_name);
-        fs::rename(&pending.path, &final_path).or_else(|_| {
-            let _ = fs::remove_file(&final_path);
-            fs::rename(&pending.path, &final_path)
-        })?;
-
-        let safe_offset = if video_start_offset_ms.is_finite() {
+        let mut project = lock_mutex(&inner.project, "project")?;
+        let mut next = project.clone();
+        let take = next
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or(AppError::TrackNotFound(track_id))?
+            .takes
+            .iter_mut()
+            .find(|t| t.id == take_id)
+            .ok_or_else(|| AppError::Project(format!("Toma no encontrada: {take_id}")))?;
+        // A new capture must never replace a clip still referenced on disk.
+        let final_name = format!("take_video_{}.{}", pending.id, pending.extension);
+        fs::rename(&pending.path, takes_dir(&dir).join(&final_name))?;
+        let previous = take.video_file_name.replace(final_name);
+        take.video_start_offset_ms = if video_start_offset_ms.is_finite() {
             video_start_offset_ms.clamp(-60_000.0, 600_000.0)
         } else {
             0.0
         };
-
-        let updated = {
-            let mut p = lock_mutex(&inner.project, "project")?;
-            let Some(track) = p.tracks.iter_mut().find(|t| t.id == track_id) else {
-                let _ = fs::remove_file(&final_path);
-                return Err(AppError::TrackNotFound(track_id));
-            };
-            let Some(take) = track.takes.iter_mut().find(|t| t.id == take_id) else {
-                let _ = fs::remove_file(&final_path);
-                return Err(AppError::Project(format!("Toma no encontrada: {take_id}")));
-            };
-            if let Some(ref prev) = take.video_file_name
-                && prev != &final_name
-                && is_safe_take_file_name(prev)
-            {
-                let _ = fs::remove_file(takes_dir(&dir).join(prev));
-            }
-            take.video_file_name = Some(final_name);
-            take.video_start_offset_ms = safe_offset;
-            take.video_width = width;
-            take.video_height = height;
-            take.video_mirrored = mirrored;
-            inner.save_locked_project(&dir, &p)?;
-            p.clone()
-        };
-
-        Ok(project_for_ui(&updated))
+        take.video_width = width;
+        take.video_height = height;
+        take.video_mirrored = mirrored;
+        inner.save_locked_project(&dir, &next)?;
+        *project = next;
+        if let Some(name) = previous {
+            remove_unused_file(&dir, &project, &name);
+        }
+        Ok(project_for_ui(&project))
     })
     .await
     .map_err(|e| AppError::BackgroundTask(e.to_string()))?
@@ -235,6 +213,7 @@ pub async fn set_take_video_sync_offset(
     take_id: String,
     offset_ms: f64,
     apply_to_all: bool,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<Project> {
     let safe_offset = if offset_ms.is_finite() {
@@ -266,13 +245,11 @@ pub async fn set_take_video_sync_offset(
                 .ok_or_else(|| AppError::Project(format!("Toma no encontrada: {take_id}")))?;
             take.video_sync_offset_ms = safe_offset;
         }
+        inner.mark_dirty();
         p.clone()
     };
 
-    let inner_bg = Arc::clone(&inner);
-    tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.save_current_project();
-    });
+    tauri::async_runtime::spawn_blocking(move || inner.autosave(&app));
 
     Ok(project_for_ui(&updated))
 }

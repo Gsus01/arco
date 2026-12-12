@@ -32,6 +32,9 @@ interface FxPanelContainerProps {
   onTogglePower: () => void;
   outputPeakL: number;
   outputPeakR: number;
+  guardGrDb: number;
+  soundControls: React.ReactNode;
+  transport: React.ReactNode;
   onClose: () => void;
   /** Tab names for the `sheet` (mobile) mode, one per child module. */
   tabLabels?: readonly string[];
@@ -60,6 +63,9 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
   onTogglePower,
   outputPeakL,
   outputPeakR,
+  guardGrDb,
+  soundControls,
+  transport,
   onClose,
   tabLabels,
   children,
@@ -225,6 +231,7 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
               <button
                 className="fx-reset-track-btn"
                 data-testid="fx-reset-track-btn"
+                aria-label="Igualar a global"
                 onClick={onResetToGlobal}
                 title="Restablecer para igualar a los FX globales"
               >
@@ -282,6 +289,7 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
           </div>
         </div>
   
+        {soundControls}
         {isSheet && tabLabels && (
           <div className="fx-sheet-tabs" role="tablist" aria-label="Módulos de FX">
             {tabLabels.map((label, i) => (
@@ -299,14 +307,20 @@ export const FxPanelContainer: React.FC<FxPanelContainerProps> = ({
           </div>
         )}
   
-        <div className="fx-rack-scroll">
+        <div className="fx-rack-scroll" key={isSheet ? activeTab : "rack"}>
           <div className="fx-cards-grid">
             {isSheet && tabLabels ? modules[activeTab] : children}
           </div>
         </div>
   
         <div className="fx-output-footer">
+          {transport}
           <span className="out-meter-label">SALIDA</span>
+          {guardGrDb > 0.1 && (
+            <span className="fx-guard" title="El limitador está bajando los picos. Reduce la ganancia si actúa constantemente.">
+              Lím. −{guardGrDb.toFixed(1)} dB
+            </span>
+          )}
           <div className="out-meter-bars">
             <div className="out-bar-track">
               <div

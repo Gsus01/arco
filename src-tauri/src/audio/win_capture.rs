@@ -17,6 +17,7 @@ use crate::project::PROJECT_SAMPLE_RATE;
 /// speech-oriented noise suppression (e.g. Qualcomm Aqstic / Windows Studio Effects)
 /// that otherwise filters out sustained violin notes as "background noise".
 pub struct WinCaptureStream {
+    pub(crate) raw_active: bool,
     stop_flag: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<()>>,
 }
@@ -108,22 +109,24 @@ where
 {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
-    let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<()>>();
+    let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<bool>>();
 
     let join_handle = thread::Builder::new()
         .name("arco-wasapi-capture".to_string())
         .spawn(move || {
             let _ = initialize_mta();
 
-            let setup = (|| -> Result<(
-                wasapi::AudioClient,
-                wasapi::Handle,
-                wasapi::AudioCaptureClient,
-                u32,
-                usize,
-                SampleKind,
-                usize,
-            )> {
+            struct CaptureSetup {
+                client: wasapi::AudioClient,
+                h_event: wasapi::Handle,
+                capture_client: wasapi::AudioCaptureClient,
+                sample_rate: u32,
+                channels: usize,
+                kind: SampleKind,
+                frame_bytes: usize,
+                raw_active: bool,
+            }
+            let setup = (|| -> Result<CaptureSetup> {
                 let device = find_wasapi_input_device(device_name.as_deref())?;
 
                 // Try RAW mode first (bypasses Windows AI voice noise suppression that eats violin).
@@ -184,14 +187,20 @@ where
                             client = device
                                 .get_iaudioclient()
                                 .map_err(|e| anyhow!("get_iaudioclient retry: {e}"))?;
-                            let _ = client.set_properties(props);
+                            let raw_accepted = client.set_properties(props).is_ok();
                             let mode_auto = StreamMode::EventsShared {
                                 autoconvert: true,
                                 buffer_duration_hns: buf_hns,
                             };
-                            if client
-                                .initialize_client(&float_fmt, Direction::Capture, mode_auto, None)
-                                .is_ok()
+                            if raw_accepted
+                                && client
+                                    .initialize_client(
+                                        &float_fmt,
+                                        Direction::Capture,
+                                        mode_auto,
+                                        None,
+                                    )
+                                    .is_ok()
                             {
                                 sample_rate = sr;
                                 channels = ch as usize;
@@ -216,7 +225,8 @@ where
                     let sr = mix_fmt.get_samplespersec();
                     let ch = mix_fmt.get_nchannels().max(1);
                     let (def_period, _) = client.get_device_period().unwrap_or((100_000, 100_000));
-                    let float_fmt = WaveFormat::new(32, 32, SampleType::Float, sr as usize, ch as usize, None);
+                    let float_fmt =
+                        WaveFormat::new(32, 32, SampleType::Float, sr as usize, ch as usize, None);
                     let mode_auto = StreamMode::EventsShared {
                         autoconvert: true,
                         buffer_duration_hns: def_period.max(500_000),
@@ -240,14 +250,29 @@ where
                     .start_stream()
                     .map_err(|e| anyhow!("start_stream: {e}"))?;
 
-                Ok((client, h_event, capture_client, sample_rate, channels, kind, frame_bytes))
+                Ok(CaptureSetup {
+                    client,
+                    h_event,
+                    capture_client,
+                    sample_rate,
+                    channels,
+                    kind,
+                    frame_bytes,
+                    raw_active: opened,
+                })
             })();
 
-            let (client, h_event, capture_client, in_sr, in_ch, kind, frame_bytes) = match setup {
-                Ok(v) => {
-                    let _ = init_tx.send(Ok(()));
-                    v
-                }
+            let CaptureSetup {
+                client,
+                h_event,
+                capture_client,
+                sample_rate: in_sr,
+                channels: in_ch,
+                kind,
+                frame_bytes,
+                raw_active,
+            } = match setup {
+                Ok(v) => v,
                 Err(e) => {
                     let _ = init_tx.send(Err(e));
                     return;
@@ -256,10 +281,14 @@ where
 
             let sample_bytes = kind.container_bytes();
             let bytes_per_frame = frame_bytes.max(in_ch * sample_bytes);
-            let mut raw_buf = vec![0u8; bytes_per_frame * 8192];
+            let frames = client.get_buffer_size().unwrap_or(8192).max(8192) as usize;
+            let mut raw_buf = vec![0u8; bytes_per_frame * frames];
             let mut dc_blocker = DcBlocker::new(in_sr);
             let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
-            let mut out_48k: Vec<f32> = Vec::with_capacity(4096);
+            let out_capacity =
+                (frames * PROJECT_SAMPLE_RATE as usize).div_ceil(in_sr.max(1) as usize) + 2;
+            let mut out_48k: Vec<f32> = Vec::with_capacity(out_capacity);
+            let _ = init_tx.send(Ok(raw_active));
             let mut frame_f32 = [0.0_f32; 16];
             let mut warned_discontinuity = false;
 
@@ -281,16 +310,18 @@ where
                     };
                     let needed = next_frames * bytes_per_frame;
                     if raw_buf.len() < needed {
-                        raw_buf.resize(needed, 0);
+                        on_stream_lost();
+                        break 'capture;
                     }
-                    let (frames_read, info) = match capture_client.read_from_device(&mut raw_buf[..needed]) {
-                        Ok(res) => res,
-                        Err(e) => {
-                            eprintln!("[Arco] WASAPI read error ({e}); reopening");
-                            on_stream_lost();
-                            break 'capture;
-                        }
-                    };
+                    let (frames_read, info) =
+                        match capture_client.read_from_device(&mut raw_buf[..needed]) {
+                            Ok(res) => res,
+                            Err(e) => {
+                                eprintln!("[Arco] WASAPI read error ({e}); reopening");
+                                on_stream_lost();
+                                break 'capture;
+                            }
+                        };
                     if frames_read == 0 {
                         break;
                     }
@@ -333,11 +364,12 @@ where
             let _ = client.stop_stream();
         })?;
 
-    init_rx
+    let raw_active = init_rx
         .recv()
         .map_err(|_| anyhow!("El hilo WASAPI terminó inesperadamente"))??;
 
     Ok(WinCaptureStream {
+        raw_active,
         stop_flag,
         join_handle: Some(join_handle),
     })

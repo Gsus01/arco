@@ -13,6 +13,7 @@ import type {
   IndividualVideoExportSettings,
   Project,
   ProjectEntry,
+  ProjectSaveError,
   ReverbSettings,
   TelemetrySnapshot,
   VideoCollageSettings,
@@ -79,6 +80,7 @@ export interface FinishVideoCaptureParams {
 
 export interface ArcoApi {
   getWorkspaceState: () => Promise<WorkspaceState>;
+  retryProjectSave: () => Promise<void>;
   setSelectedTrack: (trackId: string | null) => Promise<void>;
   listDevices: () => Promise<AudioDeviceList>;
   setAudioConfig: (config: AudioConfig) => Promise<AudioConfig>;
@@ -150,6 +152,7 @@ export interface ArcoApi {
   onTelemetry: (cb: (snap: TelemetrySnapshot) => void) => Promise<UnlistenFn>;
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => Promise<UnlistenFn>;
   onFxProcessing: (cb: (ev: FxProcessingEvent) => void) => Promise<UnlistenFn>;
+  onSaveError: (cb: (error: ProjectSaveError) => void) => Promise<UnlistenFn>;
 }
 
 export const api: ArcoApi = isMockBackendEnabled()

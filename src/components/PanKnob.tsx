@@ -92,6 +92,21 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
   return (
     <div
       className="pan-knob-wrap"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        const step = e.shiftKey ? 0.2 : 0.05;
+        switch (e.key) {
+          case "ArrowUp":
+          case "ArrowRight": emit(clampPan(value + step)); break;
+          case "ArrowDown":
+          case "ArrowLeft": emit(clampPan(value - step)); break;
+          case "Home": emit(-1); break;
+          case "End": emit(1); break;
+          case "0": emit(0); break;
+          default: return;
+        }
+        e.preventDefault();
+      }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -110,6 +125,7 @@ export const PanKnob: React.FC<PanKnobProps> = ({ value, onChange }) => {
       aria-valuemin={-100}
       aria-valuemax={100}
       aria-valuenow={Math.round(value * 100)}
+      aria-valuetext={formatPan(value)}
     >
       <svg width="28" height="28" viewBox="0 0 28 28" className="pan-knob-svg">
         {/* Outer subtle track ring */}

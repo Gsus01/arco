@@ -124,6 +124,7 @@ describe("createMockBackend", () => {
     const before = (await backend.getWorkspaceState()).project.tracks[0].takes.length;
 
     await backend.startRecord("track-1");
+    await expect(backend.captureNoiseProfile(null)).rejects.toThrow(/ocupado/);
     const afterDiscard = await backend.stopRecord(false);
     expect(afterDiscard.tracks[0].takes).toHaveLength(before);
 
@@ -132,6 +133,7 @@ describe("createMockBackend", () => {
     expect(afterSave.tracks[0].takes).toHaveLength(before + 1);
 
     const capturePromise = backend.captureNoiseProfile(null);
+    await expect(backend.startRecord("track-1")).rejects.toThrow(/ocupado/);
     await backend.cancelNoiseCapture();
     await expect(capturePromise).rejects.toThrow(/cancelada/i);
 
@@ -183,6 +185,17 @@ describe("createMockBackend", () => {
 });
 
 describe("mockBackend project library (mobile project manager)", () => {
+  it("preserves an existing project when its folder is selected for creation", async () => {
+    const backend = createMockBackend("multitrack");
+    try {
+      const current = await backend.getWorkspaceState();
+      await expect(backend.createProject(current.projectDir, "Otro")).rejects.toThrow("Ya hay");
+      expect(await backend.getWorkspaceState()).toEqual(current);
+    } finally {
+      backend.dispose();
+    }
+  });
+
   it("lists, creates, renames and deletes library projects like the Rust commands", async () => {
     const backend = createMockBackend("multitrack");
     try {

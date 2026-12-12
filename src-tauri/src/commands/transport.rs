@@ -85,8 +85,8 @@ pub async fn transport_stop_record(
     let updated = tauri::async_runtime::spawn_blocking(move || {
         let result = inner.engine.stop_recording(save)?;
 
-        let dir = lock_mutex(&inner.project_dir, "project_dir")?.clone();
         let updated = {
+            let dir = lock_mutex(&inner.project_dir, "project_dir")?;
             let mut p = lock_mutex(&inner.project, "project")?;
             if let Some((track_id, take, aligned_samples)) = result {
                 let take_id = take.id.clone();
@@ -97,7 +97,11 @@ pub async fn transport_stop_record(
                     track.takes.push(take);
                     track.active_take_id = Some(take_id);
                 }
-                inner.save_locked_project(&dir, &p)?;
+                if let Err(error) = inner.save_locked_project(&dir, &p) {
+                    // The WAV is already on disk. Keep the new take available for a retry.
+                    inner.report_save_failure(&app, &dir, &error);
+                    return Err(error);
+                }
             }
             p.clone()
         };

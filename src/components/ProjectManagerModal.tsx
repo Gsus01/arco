@@ -175,7 +175,10 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                         }
                         onKeyDown={(e) => {
                           if (e.key === "Enter") commitRename();
-                          if (e.key === "Escape") setRenaming(null);
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenaming(null);
+                          }
                         }}
                       />
                     ) : (

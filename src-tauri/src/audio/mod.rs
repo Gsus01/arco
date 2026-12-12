@@ -250,17 +250,52 @@ impl DcBlocker {
     }
 }
 
-/// Transparent safety soft-limiter: bit-exact identity within [-0.95, 0.95], smooth tanh
-/// ceiling up to +/-1.0 so hot multi-track sums never harsh-clip digitally.
-#[inline]
-pub fn soft_limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.95;
-    const HEADROOM: f32 = 1.0 - KNEE;
-    let ax = x.abs();
-    if ax <= KNEE {
-        x
-    } else {
-        x.signum() * (KNEE + HEADROOM * ((ax - KNEE) / HEADROOM).tanh())
+/// Zero-latency linked peak guard for playback and non-normalized exports.
+/// A short hold keeps the gain steady across successive crests of low notes.
+pub(crate) struct PeakGuard {
+    gain: f32,
+    hold: u32,
+    hold_frames: u32,
+    release: f32,
+}
+
+impl PeakGuard {
+    pub(crate) const CEILING: f32 = 0.95;
+
+    pub(crate) fn new(rate: u32) -> Self {
+        Self {
+            gain: 1.0,
+            hold: 0,
+            hold_frames: rate / 100,
+            release: 1.0 - (-1.0 / (0.12 * rate.max(1) as f32)).exp(),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.gain = 1.0;
+        self.hold = 0;
+    }
+
+    pub(crate) fn reduction_db(&self) -> f32 {
+        -20.0 * self.gain.max(1e-6).log10()
+    }
+
+    #[inline]
+    pub(crate) fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let peak = l.abs().max(r.abs());
+        if self.hold > 0 {
+            self.hold -= 1;
+        } else if self.gain < 1.0 {
+            self.gain += (1.0 - self.gain) * self.release;
+            if self.gain > 0.9998 {
+                self.gain = 1.0;
+            }
+        }
+        if peak * self.gain > Self::CEILING {
+            self.gain = Self::CEILING / peak;
+            self.hold = self.hold_frames;
+        }
+        (l * self.gain, r * self.gain)
     }
 }
 

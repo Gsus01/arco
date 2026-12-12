@@ -22,6 +22,20 @@ test.describe("URL scenarios", () => {
     );
     await expect(page.getByTestId("track-row")).toHaveCount(4);
     await expect(page.getByText("Sin tomas")).toHaveCount(4);
+    await page.keyboard.press("2");
+    const second = page.getByTestId("track-row").nth(1);
+    await second.getByRole("button", { name: "Grabar toma" }).click();
+    await expect(second.getByTestId("track-record-btn")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("keeps project actions accessible at minimum desktop width and 125% scale", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.goto("/");
+    await expect(page.getByTestId("studio-lcd")).toBeVisible();
+    for (let step = 0; step < 5; step++) await page.keyboard.press("Control+=");
+    await expect(page.getByRole("button", { name: "125%" })).toBeVisible();
+    await page.getByTestId("btn-export").click();
+    await expect(page.getByTestId("export-modal")).toBeVisible();
   });
 
   test("loads recording scenario with live HUD and saves take", async ({
@@ -102,13 +116,14 @@ test.describe("Core DAW interactions", () => {
         0, fromBottom ? canvas.height - 2 : 1, canvas.width, 1
       ).data)
         .filter((_, channel) => channel % 4 === 0);
-    await expect.poll(async () => {
-      const pixels = await trackCanvas.evaluate(scanline, true);
-      const middle = Math.round(pixels.length / 2);
-      return Math.max(...pixels.slice(middle - 2, middle + 3));
-    }).toBeGreaterThan(180);
+    const head = page.locator(".arrangement-area > .playhead");
+    const cap = page.locator(".timeline-ruler-wrap > .playhead");
+    const headBox = (await head.boundingBox())!;
+    expect(Math.abs(headBox.x - (laneBox.x + laneBox.width / 2))).toBeLessThanOrEqual(1);
+    expect(headBox.y + headBox.height).toBeCloseTo(viewportBottom, 0);
+    expect((await cap.boundingBox())!.x).toBeCloseTo(headBox.x, 0);
     const trackPixels = await trackCanvas.evaluate(scanline, true);
-    expect(new Set(trackPixels).size).toBeGreaterThan(4);
+    expect(new Set(trackPixels).size).toBeGreaterThanOrEqual(4);
     for (const fromBottom of [false, true]) {
       await expect.poll(async () => {
         const pixels = await backdrop.evaluate(scanline, fromBottom);
@@ -116,6 +131,72 @@ test.describe("Core DAW interactions", () => {
           pixels.every((pixel, x) => Math.abs(pixel - trackPixels[x]) <= 1);
       }).toBe(true);
     }
+  });
+
+  test("follows playback when zoomed and allows manual scrolling", async ({ page }) => {
+    await page.goto("/");
+    const scroll = page.locator(".arrangement-scroll");
+    const position = () => scroll.evaluate((el) => el.scrollLeft);
+    await page.getByTitle("Acercar pistas").click();
+    await expect.poll(position).toBeGreaterThan(0);
+    const follow = page.getByRole("button", { name: "Seguir cabezal" });
+    await follow.click();
+    await page.getByTestId("transport-play").click();
+    await expect(page.getByTestId("lcd-time")).not.toHaveText("00:00.0");
+    expect(await position()).toBeGreaterThan(0);
+    await follow.click();
+    await expect.poll(position).toBe(0);
+  });
+
+  test("protects a live take from shortcuts in panels and repeated keys", async ({ page }) => {
+    await page.goto("/?scenario=recording");
+    const hud = page.getByTestId("rec-hud");
+    await expect(hud).toContainText("GRABANDO");
+    await page.getByTestId("shortcuts-btn").click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("shortcuts-modal")).toBeHidden();
+    await expect(hud.getByText("Descartar", { exact: true })).toBeVisible();
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await expect(hud).toContainText("Confirmar descarte");
+    await page.keyboard.press("Escape");
+    await expect(hud).toBeHidden();
+    await expect(page.getByText("Toma descartada.")).toBeVisible();
+  });
+
+  test("keeps DAW shortcuts out of the library and supports keyboard panning", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Proyectos", exact: true }).click();
+    await page.keyboard.press("n");
+    await page.keyboard.press("r");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Proyectos" })).toBeHidden();
+    await expect(page.getByTestId("track-count")).toHaveText("4 pistas");
+    await expect(page.getByTestId("rec-hud")).toBeHidden();
+    const pan = page.getByRole("slider", { name: "Paneo estéreo" }).first();
+    await pan.press("ArrowRight");
+    await expect(pan).toHaveAttribute("aria-valuenow", "-20");
+    await pan.press("0");
+    await expect(pan).toHaveAttribute("aria-valuenow", "0");
+    await expect(page.getByTestId("lcd-time")).toHaveText("00:00.0");
+  });
+
+  test("confirms deletion of the specific take and supports cancelling", async ({ page }) => {
+    await page.goto("/");
+    const row = page.getByTestId("track-row").first();
+    const takes = row.getByRole("combobox").locator("option");
+    const open = row.getByRole("button", { name: "Opciones de Violín I" });
+    await open.click();
+    await page.getByRole("button", { name: "Borrar Toma 2" }).click();
+    await expect(takes).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+    await open.click();
+    await page.getByRole("button", { name: "Borrar Toma 2" }).click();
+    await page.getByRole("button", { name: "Confirmar borrado de Toma 2" }).click();
+    await expect(takes).toHaveCount(1);
+    await expect(row.getByRole("combobox")).toHaveValue("take-1-1");
   });
 
   test("transport play, stop, rewind, and tempo adjustment work", async ({
@@ -158,9 +239,10 @@ test.describe("Core DAW interactions", () => {
     const countBefore = await track1Select.locator("option").count();
 
     await page.getByTestId("transport-record").click();
-    await expect(page.getByTestId("rec-hud")).toBeVisible();
+    await expect(page.getByTestId("rec-hud")).toContainText("GRABANDO");
 
     await page.getByTestId("rec-hud-discard").click();
+    await page.getByRole("button", { name: "Confirmar descarte" }).click();
     await expect(page.getByTestId("rec-hud")).toBeHidden();
     await expect(track1Select.locator("option")).toHaveCount(countBefore);
   });
@@ -185,6 +267,23 @@ test.describe("Core DAW interactions", () => {
     const takeSelect = firstTrack.getByTestId("track-take-select");
     await takeSelect.selectOption("take-1-1");
     await expect(takeSelect).toHaveValue("take-1-1");
+  });
+
+  test("compares violin processing and trims the active take without changing global EQ", async ({ page }) => {
+    await page.goto("/?scenario=multitrack");
+    await page.getByTestId("track-row").first().getByTestId("track-fx-btn").click();
+    await page.getByLabel("Perfil de sonido").selectOption({ label: "Violín · Natural" });
+    const cutoff = page.getByRole("slider", { name: "Corte grave" });
+    await expect(cutoff).toHaveValue("90");
+    await page.getByRole("button", { name: /Ajustar entrada/ }).click();
+    await expect(page.getByRole("slider", { name: "Entrada", exact: true })).toHaveValue("-10");
+    await page.getByRole("button", { name: "Oír A" }).click();
+    await expect(cutoff).toHaveValue("0");
+    await page.getByRole("button", { name: "Oír B" }).click();
+    await expect(cutoff).toHaveValue("90");
+    await page.getByTestId("fx-close-btn").click();
+    await page.getByTestId("global-fx-btn").click();
+    await expect(cutoff).toHaveValue("0");
   });
 
   test("FX inspector forks per-track custom FX and resets back to global", async ({

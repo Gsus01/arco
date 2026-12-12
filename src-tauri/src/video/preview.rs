@@ -47,7 +47,7 @@ fn resolve_video(
     let name = percent_encoding::percent_decode_str(encoded_name)
         .decode_utf8()
         .map_err(|_| StatusCode::FORBIDDEN)?;
-    if !is_safe_take_file_name(&name) || name.contains([':', '\0']) {
+    if !is_safe_take_file_name(&name) {
         return Err(StatusCode::FORBIDDEN);
     }
     let mime = match name.rsplit_once('.') {

@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CompressorSettings {
     pub enabled: bool,
     /// Musical compression amount in [0.0, 1.0] (maps to gentle threshold/ratio/soft-knee).
     pub amount: f32,
+    pub input_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
     /// Output makeup gain in dB [-3.0, +6.0] (on top of automatic makeup compensation).
     pub makeup_db: f32,
 }
@@ -15,6 +18,9 @@ impl Default for CompressorSettings {
         Self {
             enabled: false,
             amount: 0.35,
+            input_db: 0.0,
+            attack_ms: 18.0,
+            release_ms: 140.0,
             makeup_db: 0.0,
         }
     }
@@ -59,6 +65,13 @@ impl SidechainHp {
 /// 140 ms release) to eliminate zero-crossing IMD and low-frequency pumping.
 #[derive(Debug, Clone)]
 pub struct SoftCompressor {
+    sr: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    input_db: f32,
+    input_gain: f32,
+    target_gain: f32,
+    smooth: f32,
     attack_coeff: f32,
     release_coeff: f32,
     rms_coeff: f32,
@@ -77,6 +90,13 @@ impl SoftCompressor {
         let release_coeff = (-1.0 / (0.140 * sr)).exp();
         let rms_coeff = (-1.0 / (0.010 * sr)).exp();
         Self {
+            sr,
+            attack_ms: 18.0,
+            release_ms: 140.0,
+            input_db: 0.0,
+            input_gain: 1.0,
+            target_gain: 1.0,
+            smooth: 1.0 - (-1.0 / (0.008 * sr)).exp(),
             attack_coeff,
             release_coeff,
             rms_coeff,
@@ -105,11 +125,34 @@ impl SoftCompressor {
     }
 
     #[inline]
+    fn prepare(&mut self, settings: CompressorSettings) -> f32 {
+        if settings.input_db != self.input_db {
+            self.input_db = settings.input_db;
+            self.target_gain = 10.0_f32.powf(self.input_db.clamp(-12.0, 24.0) / 20.0);
+        }
+        if settings.attack_ms != self.attack_ms {
+            self.attack_ms = settings.attack_ms;
+            self.attack_coeff = (-1000.0 / (self.sr * self.attack_ms.clamp(3.0, 80.0))).exp();
+        }
+        if settings.release_ms != self.release_ms {
+            self.release_ms = settings.release_ms;
+            self.release_coeff = (-1000.0 / (self.sr * self.release_ms.clamp(45.0, 500.0))).exp();
+        }
+        if !self.was_enabled {
+            self.input_gain = self.target_gain;
+            self.was_enabled = true;
+        } else {
+            self.input_gain += self.smooth * (self.target_gain - self.input_gain);
+        }
+        self.input_gain
+    }
+
+    #[inline]
     fn compute_linear_gain(&mut self, detector_level: f32, settings: CompressorSettings) -> f32 {
         let amt = settings.amount.clamp(0.0, 1.0);
-        if amt < 0.01 && settings.makeup_db.abs() < 0.05 {
+        if amt < 0.01 {
             self.last_gr_db = 0.0;
-            return 1.0;
+            return 10.0_f32.powf(settings.makeup_db.clamp(-3.0, 6.0) / 20.0);
         }
 
         // Musical mapping: threshold -10 dB down to -28 dB, ratio 1.5:1 up to 4.2:1, knee 6 dB
@@ -168,10 +211,7 @@ impl SoftCompressor {
             }
             return sample;
         }
-        if !self.was_enabled {
-            self.reset();
-            self.was_enabled = true;
-        }
+        let sample = sample * self.prepare(settings);
         let sc = self.sc_hp_l.process(sample).abs();
         let lin_gain = self.compute_linear_gain(sc, settings);
         sample * lin_gain
@@ -192,10 +232,8 @@ impl SoftCompressor {
             }
             return (left, right);
         }
-        if !self.was_enabled {
-            self.reset();
-            self.was_enabled = true;
-        }
+        let gain = self.prepare(settings);
+        let (left, right) = (left * gain, right * gain);
         let sc_l = self.sc_hp_l.process(left).abs();
         let sc_r = self.sc_hp_r.process(right).abs();
         let lin_gain = self.compute_linear_gain(sc_l.max(sc_r), settings);
@@ -208,12 +246,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_defaults_and_trim_without_compression() {
+        let mut cfg: CompressorSettings =
+            serde_json::from_str(r#"{"enabled":true,"amount":0,"makeupDb":0}"#).unwrap();
+        assert_eq!(
+            (cfg.attack_ms, cfg.release_ms, cfg.input_db),
+            (18.0, 140.0, 0.0)
+        );
+        cfg.input_db = 6.0;
+        let mut comp = SoftCompressor::new(48000);
+        assert!((comp.process(0.1, cfg) - 0.1995).abs() < 0.001);
+        for _ in 0..4800 {
+            comp.process(0.9, cfg);
+        }
+        assert_eq!(comp.last_gain_reduction_db(), 0.0);
+    }
+
+    #[test]
     fn compressor_tames_loud_peaks_and_reports_gain_reduction() {
         let mut comp = SoftCompressor::new(48_000);
         let cfg = CompressorSettings {
             enabled: true,
             amount: 0.7,
             makeup_db: 0.0,
+            ..Default::default()
         };
         // Feed a loud sustained tone (-2 dBFS ~ 0.79)
         for i in 0..6000 {
@@ -234,6 +290,7 @@ mod tests {
             enabled: true,
             amount: 0.65,
             makeup_db: 0.0,
+            ..Default::default()
         };
         for i in 0..4800 {
             let s = 0.7 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin();

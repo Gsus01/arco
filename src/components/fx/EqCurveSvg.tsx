@@ -8,13 +8,23 @@ interface EqCurveSvgProps {
 
 function evalBandResponseDb(freq: number, eq: EqSettings): number {
   if (!eq.enabled) return 0;
-  // Smooth perceptual curve matching the 220 Hz low shelf, 2.5 kHz Q=1.1 bell, 7 kHz high shelf
-  const logF = Math.log2(freq);
-  const lowWeight = 1 / (1 + Math.pow(freq / 220, 2.2));
-  const midDist = (logF - Math.log2(2500)) / 0.82;
-  const midWeight = Math.exp(-0.5 * midDist * midDist);
-  const highWeight = 1 / (1 + Math.pow(7000 / freq, 2.2));
-  return eq.lowDb * lowWeight + eq.midDb * midWeight + eq.highDb * highWeight;
+  // Evaluate the 48 kHz biquads in the bilinear transform's frequency domain.
+  const warp = (hz: number) => Math.tan((Math.PI * hz) / 48000);
+  const x = warp(freq);
+  const bell = (center: number, q: number, db: number) => {
+    const r = x / warp(center);
+    const d = (q * (r - 1 / r)) ** 2;
+    const gain = 10 ** (db / 20);
+    return 10 * Math.log10((d + gain) / (d + 1 / gain));
+  };
+  const shelf = (r: number, db: number) => {
+    const a = 10 ** (db / 40);
+    const damp = a * r * r * ((a + 1 / a) * (1 / 0.85 - 1) + 2);
+    return 10 * Math.log10(a * a * ((a - r * r) ** 2 + damp) / ((1 - a * r * r) ** 2 + damp));
+  };
+  const hp = -10 * Math.log10(1 + (warp(eq.lowCutHz ?? 0) / x) ** 4);
+  return hp + shelf(x / warp(220), eq.lowDb) + shelf(warp(7000) / x, eq.highDb)
+    + bell(2500, 1.1, eq.midDb) + bell(eq.bellHz ?? 600, eq.bellQ ?? 2, eq.bellDb ?? 0);
 }
 
 export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
@@ -28,10 +38,10 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
   const logSpan = Math.log(fMax / fMin);
 
   const freqToX = (f: number) => (Math.log(f / fMin) / logSpan) * W;
-  const dbToY = (db: number) => H / 2 - (Math.max(-7, Math.min(7, db)) / 7.5) * (H / 2 - 4);
+  const dbToY = (db: number) => H / 2 - (Math.max(-12, Math.min(12, db)) / 12) * (H / 2 - 4);
 
   const { linePath, fillPath, nodes, deharshPath } = useMemo(() => {
-    const steps = 64;
+    const steps = 180;
     const pts: Array<[number, number]> = [];
     const deharshPts: Array<[number, number]> = [];
     const deharsh = eq.deharsh ?? 0;
@@ -40,8 +50,9 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
       const db = evalBandResponseDb(f, eq);
       pts.push([freqToX(f), dbToY(db)]);
       if (eq.enabled && deharsh > 0.01) {
-        const dist = (Math.log2(f) - Math.log2(3600)) / 0.52;
-        const dip = -5.5 * deharsh * Math.exp(-0.5 * dist * dist);
+        const r = Math.tan(Math.PI * f / 48000) / Math.tan(Math.PI * (eq.deharshHz ?? 3600) / 48000);
+        const d = (1.6 * (r - 1 / r)) ** 2;
+        const dip = 10 * Math.log10((d + (1 - 0.47 * deharsh) ** 2) / (d + 1));
         deharshPts.push([freqToX(f), dbToY(db + dip)]);
       }
     }
@@ -57,6 +68,7 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
         : null;
 
     const bandFreqs = [220, 2500, 7000];
+    if (eq.bellDb) bandFreqs.push(eq.bellHz ?? 600);
     const bandNodes = bandFreqs.map((f) => ({
       x: freqToX(f),
       y: dbToY(evalBandResponseDb(f, eq)),
@@ -72,7 +84,7 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
 
   return (
     <div className={`fx-viz-box ${eq.enabled ? "" : "dimmed"}`}>
-      <svg viewBox={`0 0 ${W} ${H}`} className="fx-viz-svg" preserveAspectRatio="none">
+      <svg role="img" aria-label="Respuesta del ecualizador. La línea discontinua indica el recorte dinámico máximo." viewBox={`0 0 ${W} ${H}`} className="fx-viz-svg" preserveAspectRatio="none">
         {/* Frequency grid */}
         {gridFreqs.map((g) => {
           const x = freqToX(g.f);
@@ -134,7 +146,7 @@ export const EqCurveSvg: React.FC<EqCurveSvgProps> = ({
           />
         )}
 
-        {/* 3 band anchor dots */}
+        {/* Band centers */}
         {eq.enabled &&
           nodes.map((pt, i) => (
             <circle

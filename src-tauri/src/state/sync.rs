@@ -93,8 +93,10 @@ impl AppStateInner {
     ) -> Option<impl FnOnce(&Self, Option<&AppHandle>) + Send + 'static> {
         let my_gen = self.sync_generation.fetch_add(1, Ordering::AcqRel) + 1;
 
-        let dir = lock_mutex_or_recover(&self.project_dir).clone();
-        let project = lock_mutex_or_recover(&self.project).clone();
+        let (dir, project) = {
+            let dir = lock_mutex_or_recover(&self.project_dir);
+            (dir.clone(), lock_mutex_or_recover(&self.project).clone())
+        };
 
         // While a take is being recorded its track must stay muted even when this sync was
         // triggered by an unrelated edit, or the previous take would play into the mic.

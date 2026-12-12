@@ -42,6 +42,11 @@ export interface EqSettings {
   lowDb: number;
   midDb: number;
   highDb: number;
+  lowCutHz?: number;
+  bellHz?: number;
+  bellDb?: number;
+  bellQ?: number;
+  deharshHz?: number;
   deharsh?: number;
 }
 
@@ -49,6 +54,9 @@ export interface CompressorSettings {
   enabled: boolean;
   amount: number;
   makeupDb: number;
+  inputDb?: number;
+  attackMs?: number;
+  releaseMs?: number;
 }
 
 export interface ReverbSettings {
@@ -56,6 +64,7 @@ export interface ReverbSettings {
   mix: number;
   roomSize: number;
   damping: number;
+  preDelayMs?: number;
 }
 
 export interface NoiseProfileMeta {
@@ -138,6 +147,8 @@ export interface TelemetrySnapshot {
   beat: number;
   beatFraction: number;
   preDelayRemainingMs: number;
+  inputActive: boolean;
+  rawActive: boolean;
   inputPeak: number;
   inputRms: number;
   inputClip: boolean;
@@ -145,6 +156,7 @@ export interface TelemetrySnapshot {
   outputPeakL: number;
   outputPeakR: number;
   trackGrDb: number;
+  guardGrDb: number;
   masterGrDb: number;
   recordingTrackId: string | null;
   recordingDurationSecs: number;
@@ -170,6 +182,11 @@ export interface ExportSummary {
 export interface ExportProgressEvent {
   progress: number;
   stage: string;
+}
+
+export interface ProjectSaveError {
+  projectDir: string;
+  message: string;
 }
 
 export interface FxProcessingEvent {

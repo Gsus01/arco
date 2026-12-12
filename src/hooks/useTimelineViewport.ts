@@ -118,21 +118,18 @@ export function useTimelineViewport({
     };
   }, [hasProject]);
 
-  const visibleDuration = useMemo(() => {
-    const maxTake =
-      project?.tracks.reduce((acc, tr) => {
-        const active = tr.takes.find((t) => t.id === tr.activeTakeId);
-        return Math.max(acc, active?.durationSecs ?? 0);
-      }, 0) ?? 0;
-    const raw = Math.max(
-      totalDurationSecs,
-      maxTake,
-      recordingDurationSecs,
-      savingTake?.durationSecs ?? 0,
-      16
-    );
-    return raw > 16 ? raw * 1.12 : 16;
-  }, [project, totalDurationSecs, recordingDurationSecs, savingTake]);
+  const maxTake = useMemo(() => project?.tracks.reduce((acc, track) => {
+    const active = track.takes.find((t) => t.id === track.activeTakeId);
+    return Math.max(acc, (active?.durationSecs ?? 0) + track.offsetMs / 1000);
+  }, 0) ?? 0, [project]);
+
+  // Grow in steps so a live take doesn't rescale and repaint every other lane at 30 Hz.
+  const recorded = Math.max(recordingDurationSecs, savingTake?.durationSecs ?? 0);
+  const visibleDuration = Math.max(
+    16,
+    Math.max(totalDurationSecs, maxTake) * 1.12,
+    Math.ceil(recorded / 8) * 8
+  );
 
   const baseLaneWidth = Math.max(MIN_LANE_WIDTH, stageWidth - headerWidth);
   const laneWidthPx = Math.round(baseLaneWidth * timelineZoom);

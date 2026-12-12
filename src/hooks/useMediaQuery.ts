@@ -1,14 +1,16 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 /** Live `matchMedia` result, so JS layout decisions follow the same breakpoints as CSS. */
 export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const mql = window.matchMedia(query);
-      mql.addEventListener("change", onChange);
-      return () => mql.removeEventListener("change", onChange);
-    },
-    () => window.matchMedia(query).matches,
-    () => false
-  );
+  const media = useMemo(() => {
+    const mql = window.matchMedia(query);
+    return {
+      subscribe(onChange: () => void) {
+        mql.addEventListener("change", onChange);
+        return () => mql.removeEventListener("change", onChange);
+      },
+      matches: () => mql.matches,
+    };
+  }, [query]);
+  return useSyncExternalStore(media.subscribe, media.matches, () => false);
 }

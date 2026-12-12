@@ -366,7 +366,7 @@ pub fn declip_audio(samples: &[f32], strength: f32) -> Vec<f32> {
         }
     }
 
-    // Protect downstream DAC & soft_limit from re-clipping when crests were reconstructed above 0.95.
+    // Protect downstream DAC & peak guard from re-clipping when crests were reconstructed above 0.95.
     let new_peak = out.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
     if new_peak > 0.95 && new_peak > max_abs {
         let scale = 0.95 / new_peak;

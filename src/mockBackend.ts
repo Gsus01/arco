@@ -104,7 +104,7 @@ function defaultDenoise(): DenoiseSettings {
   return {
     enabled: false,
     strength: 0.55,
-    highPassEnabled: true,
+    highPassEnabled: false,
     noiseProfile: null,
     profileMeta: null,
     declipEnabled: false,
@@ -118,6 +118,42 @@ function defaultEq(): EqSettings {
 
 function defaultCompressor(): CompressorSettings {
   return { enabled: false, amount: 0.35, makeupDb: 0 };
+}
+
+function clampReverb(reverb: ReverbSettings): ReverbSettings {
+  return {
+    enabled: reverb.enabled,
+    mix: clamp(reverb.mix, 0, 0.7),
+    roomSize: clamp(reverb.roomSize, 0.15, 0.92),
+    damping: clamp(reverb.damping, 0, 0.9),
+    preDelayMs: clamp(reverb.preDelayMs ?? 0, 0, 60),
+  };
+}
+
+function clampEq(eq: EqSettings): EqSettings {
+  return {
+    enabled: eq.enabled,
+    lowDb: clamp(eq.lowDb, -6, 6),
+    midDb: clamp(eq.midDb, -6, 6),
+    highDb: clamp(eq.highDb, -6, 6),
+    lowCutHz: clamp(eq.lowCutHz ?? 0, 0, 200),
+    bellHz: clamp(eq.bellHz ?? 600, 120, 8000),
+    bellDb: clamp(eq.bellDb ?? 0, -12, 6),
+    bellQ: clamp(eq.bellQ ?? 2, 0.5, 8),
+    deharsh: clamp(eq.deharsh ?? 0, 0, 1),
+    deharshHz: clamp(eq.deharshHz ?? 3600, 1800, 8000),
+  };
+}
+
+function clampCompressor(comp: CompressorSettings): CompressorSettings {
+  return {
+    enabled: comp.enabled,
+    amount: clamp(comp.amount, 0, 1),
+    makeupDb: clamp(comp.makeupDb, -3, 6),
+    inputDb: clamp(comp.inputDb ?? 0, -12, 24),
+    attackMs: clamp(comp.attackMs ?? 18, 3, 80),
+    releaseMs: clamp(comp.releaseMs ?? 140, 45, 500),
+  };
 }
 
 function defaultTrackFx(): TrackFxConfig {
@@ -233,7 +269,7 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
   const baseDenoise: DenoiseSettings = {
     enabled: true,
     strength: 0.55,
-    highPassEnabled: true,
+    highPassEnabled: false,
     noiseProfile: null,
     profileMeta: {
       noiseFloorDb: -54.2,
@@ -261,6 +297,7 @@ function makeMultitrackProject(name = "Cuarteto en Re menor"): Project {
       name: "Toma 2",
       fileName: "take-1-2.wav",
       durationSecs: 21.6,
+      peakDb: -2.0,
       peaks: generateMusicalPeaks(17, 280),
       createdAt: now - 420,
       videoFileName: "take-1-2.mp4",
@@ -470,6 +507,7 @@ export function createMockBackend(
   let recordingPeaks: number[] = [];
   let tickCount = 0;
   let idCounter = 100;
+  let measuringNoise = false;
   let captureCancelled = false;
 
   // In-app library: every project except the open one, keyed by directory.
@@ -545,6 +583,8 @@ export function createMockBackend(
       beat: pos.beat,
       beatFraction: pos.beatFraction,
       preDelayRemainingMs: Math.max(0, Math.round(preDelayRemainingMs)),
+      inputActive: true,
+      rawActive: audioConfig.rawInputMode,
       inputPeak,
       inputRms: inputPeak * 0.62,
       inputClip,
@@ -553,6 +593,7 @@ export function createMockBackend(
       outputPeakR: outputBase * (activeMotion ? 0.94 : 0),
       trackGrDb:
         activeMotion && trackCompOn ? Math.round(outputBase * 4.5 * 10) / 10 : 0,
+      guardGrDb: 0,
       masterGrDb:
         activeMotion && masterCompOn ? Math.round(outputBase * 3.8 * 10) / 10 : 0,
       recordingTrackId,
@@ -690,6 +731,9 @@ export function createMockBackend(
 
   return {
     getWorkspaceState: async () => workspace(),
+    // The preview keeps edits in memory and has no filesystem failure mode.
+    retryProjectSave: async () => {},
+    onSaveError: async () => () => {},
 
     setSelectedTrack: async (trackId) => {
       selectedTrackId = trackId;
@@ -702,10 +746,15 @@ export function createMockBackend(
       return clone(audioConfig);
     },
 
-    createProject: async (directory, name) =>
-      switchProject(directory, makeEmptyProject(name.trim() || "Nuevo proyecto")),
+    createProject: async (directory, name) => {
+      if (directory === projectDir || libraryProjects.has(directory)) {
+        throw new Error("Ya hay un proyecto en esa carpeta. Ábrelo o elige otra carpeta.");
+      }
+      return switchProject(directory, makeEmptyProject(name.trim() || "Nuevo proyecto"));
+    },
 
     openProject: async (directory) => {
+      if (directory === projectDir) return workspace();
       const folderName =
         directory.split(/[\\/]/).filter(Boolean).pop() ?? "Proyecto abierto";
       return switchProject(
@@ -782,28 +831,13 @@ export function createMockBackend(
       }
       if (patch.fxBypass !== undefined) project.fxBypass = patch.fxBypass;
       if (patch.reverb !== undefined) {
-        project.reverb = {
-          enabled: patch.reverb.enabled,
-          mix: clamp(patch.reverb.mix, 0, 0.7),
-          roomSize: clamp(patch.reverb.roomSize, 0.15, 0.92),
-          damping: clamp(patch.reverb.damping, 0, 0.9),
-        };
+        project.reverb = clampReverb(patch.reverb);
       }
       if (patch.masterEq !== undefined) {
-        project.masterEq = {
-          enabled: patch.masterEq.enabled,
-          lowDb: clamp(patch.masterEq.lowDb, -6, 6),
-          midDb: clamp(patch.masterEq.midDb, -6, 6),
-          highDb: clamp(patch.masterEq.highDb, -6, 6),
-          deharsh: clamp(patch.masterEq.deharsh ?? 0, 0, 1),
-        };
+        project.masterEq = clampEq(patch.masterEq);
       }
       if (patch.masterCompressor !== undefined) {
-        project.masterCompressor = {
-          enabled: patch.masterCompressor.enabled,
-          amount: clamp(patch.masterCompressor.amount, 0, 1),
-          makeupDb: clamp(patch.masterCompressor.makeupDb, -3, 6),
-        };
+        project.masterCompressor = clampCompressor(patch.masterCompressor);
       }
       if (patch.denoise !== undefined) {
         if (patch.denoise.enabled !== undefined) {
@@ -829,13 +863,19 @@ export function createMockBackend(
     },
 
     captureNoiseProfile: async (trackId?: string | null) => {
+      if (recordingTrackId || measuringNoise) throw new Error("El micrófono está ocupado.");
+      const startDir = projectDir;
+      mode = "stopped";
+      measuringNoise = true;
       captureCancelled = false;
       for (let step = 0; step < 8; step++) {
         await delay(45);
-        if (captureCancelled) {
+        if (captureCancelled || startDir !== projectDir) {
+          measuringNoise = false;
           throw new Error("Captura cancelada.");
         }
       }
+      measuringNoise = false;
       const meta = {
         noiseFloorDb: -53.6,
         spectrumBands: generateNoiseSpectrum(idCounter++),
@@ -929,28 +969,13 @@ export function createMockBackend(
 
           if (patch.fx.bypass !== undefined) track.fx.bypass = patch.fx.bypass;
           if (patch.fx.reverb !== undefined) {
-            track.fx.reverb = {
-              enabled: patch.fx.reverb.enabled,
-              mix: clamp(patch.fx.reverb.mix, 0, 0.7),
-              roomSize: clamp(patch.fx.reverb.roomSize, 0.15, 0.92),
-              damping: clamp(patch.fx.reverb.damping, 0, 0.9),
-            };
+            track.fx.reverb = clampReverb(patch.fx.reverb);
           }
           if (patch.fx.eq !== undefined) {
-            track.fx.eq = {
-              enabled: patch.fx.eq.enabled,
-              lowDb: clamp(patch.fx.eq.lowDb, -6, 6),
-              midDb: clamp(patch.fx.eq.midDb, -6, 6),
-              highDb: clamp(patch.fx.eq.highDb, -6, 6),
-              deharsh: clamp(patch.fx.eq.deharsh ?? 0, 0, 1),
-            };
+            track.fx.eq = clampEq(patch.fx.eq);
           }
           if (patch.fx.compressor !== undefined) {
-            track.fx.compressor = {
-              enabled: patch.fx.compressor.enabled,
-              amount: clamp(patch.fx.compressor.amount, 0, 1),
-              makeupDb: clamp(patch.fx.compressor.makeupDb, -3, 6),
-            };
+            track.fx.compressor = clampCompressor(patch.fx.compressor);
           }
           if (patch.fx.denoise !== undefined) {
             if (patch.fx.denoise.enabled !== undefined) {
@@ -987,6 +1012,7 @@ export function createMockBackend(
     },
 
     play: async () => {
+      if (measuringNoise || recordingTrackId) return;
       mode = "playing";
       emitTelemetry();
     },
@@ -1002,6 +1028,7 @@ export function createMockBackend(
     },
 
     startRecord: async (trackId: string) => {
+      if (measuringNoise || recordingTrackId) throw new Error("El micrófono está ocupado.");
       const track = project.tracks.find((t) => t.id === trackId);
       if (!track) throw new Error("Pista no encontrada");
       recordingTrackId = trackId;

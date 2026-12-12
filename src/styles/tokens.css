@@ -1,27 +1,26 @@
 :root {
   color-scheme: dark;
-  /* Neutral studio graphite palette (inspired by pro desktop audio apps) */
-  --bg-canvas: #161618;
-  --bg-chrome: #252528;
-  --bg-chrome-bottom: #1e1e21;
-  --bg-header: #222225;
-  --bg-header-selected: #2c2d31;
-  --bg-control: #2f3035;
-  --bg-control-hover: #393a40;
-  --bg-recessed: #121214;
-  --border-seam: #111113;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --bg-canvas: #10151e;
+  --bg-chrome: #202734;
+  --bg-chrome-bottom: #1b212c;
+  --bg-header: #1b222e;
+  --bg-header-selected: #253447;
+  --bg-control: #303b4c;
+  --bg-control-hover: #3a485e;
+  --bg-recessed: #101620;
+  --border-seam: #090e16;
+  --border-subtle: rgba(195, 216, 248, 0.13);
+  --border-strong: rgba(195, 216, 248, 0.24);
 
-  --text: #ececee;
-  --text-secondary: #a1a1aa;
-  --text-dim: #71717a;
+  --text: #f0f4fc;
+  --text-secondary: #bdc9dc;
+  --text-dim: #93a2b9;
 
   /* Semantic pro-audio colors */
-  --rec: #ef4444;
-  --play: #22c55e;
+  --rec: #f3495d;
+  --play: #45d6a1;
   --mute: #3b82f6;
-  --solo: #eab308;
+  --solo: #f6bf66;
   --metro: #a78bfa;
   --pan: #38bdf8;
   --header-width: 284px;

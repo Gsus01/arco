@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use super::transport::{TransportMode, transition_mode};
 use super::{EngineShared, LoadedTrack};
 use crate::audio::fx::chain::{MasterFxParams, MixChain};
-use crate::audio::{LowPassBiquad, cubic_hermite, soft_limit};
+use crate::audio::{LowPassBiquad, PeakGuard, cubic_hermite};
 use crate::error::{AppError, AppResult};
 use crate::metronome::{MetronomeParams, sample_at};
 use crate::project::PROJECT_SAMPLE_RATE;
@@ -103,10 +103,11 @@ pub(crate) struct OutputRenderer {
     step_ratio: f64,
     cached_version: u64,
     cached_sel_version: u64,
-    cached_tracks: Arc<Vec<LoadedTrack>>,
-    cached_selected_id: Option<String>,
     cached_selected_idx: Option<usize>,
+    cached_tracks: Arc<Vec<LoadedTrack>>,
+    guard: PeakGuard,
     dsp: MixChain,
+    master_fx: MasterFxParams,
     was_rendering_audio: bool,
     frac_accum: f64,
     resamp_primed: bool,
@@ -139,16 +140,28 @@ impl OutputRenderer {
         } else {
             None
         };
+        let mut dsp = MixChain::new(PROJECT_SAMPLE_RATE);
+        let (cached_tracks, cached_version) = {
+            let mut slot = crate::error::lock_mutex_or_recover(&shared.tracks);
+            slot.layout_changed = false;
+            slot.spare.clear();
+            (
+                Arc::clone(&slot.current),
+                shared.tracks_version.load(Ordering::Acquire),
+            )
+        };
+        dsp.sync_tracks(&cached_tracks);
         Self {
             shared,
             out_ch: out_ch.max(1),
             step_ratio: PROJECT_SAMPLE_RATE as f64 / safe_sr as f64,
-            cached_version: u64::MAX,
+            cached_version,
             cached_sel_version: u64::MAX,
-            cached_tracks: Arc::new(Vec::new()),
-            cached_selected_id: None,
             cached_selected_idx: None,
-            dsp: MixChain::new(PROJECT_SAMPLE_RATE),
+            cached_tracks,
+            dsp,
+            guard: PeakGuard::new(safe_sr),
+            master_fx: MasterFxParams::default(),
             was_rendering_audio: false,
             frac_accum: 0.0,
             resamp_primed: false,
@@ -184,6 +197,7 @@ impl OutputRenderer {
         let reset = self.shared.reverb_reset.swap(false, Ordering::AcqRel);
         if reset {
             self.dsp.reset();
+            self.guard.reset();
             self.reset_resampler();
         }
 
@@ -193,10 +207,11 @@ impl OutputRenderer {
             step_ratio,
             cached_version,
             cached_sel_version,
-            cached_tracks,
-            cached_selected_id,
             cached_selected_idx,
+            cached_tracks,
+            guard,
             dsp,
+            master_fx,
             was_rendering_audio,
             frac_accum,
             resamp_primed,
@@ -216,38 +231,40 @@ impl OutputRenderer {
         let rendering_audio = matches!(mode, TransportMode::Playing | TransportMode::Recording);
         let v = shared.tracks_version.load(Ordering::Acquire);
         if v != *cached_version
-            && let Ok(guard) = shared.tracks.try_lock()
+            && let Ok(mut slot) = shared.tracks.try_lock()
         {
-            let tracks = Arc::clone(&guard);
-            drop(guard);
-            dsp.sync_tracks(&tracks);
+            if slot.layout_changed {
+                dsp.swap_tracks(&mut slot.spare);
+                slot.layout_changed = false;
+            }
             if *was_rendering_audio && rendering_audio && !reset {
                 dsp.fade_in_denoised(
                     cached_tracks,
-                    &tracks,
+                    &slot.current,
                     shared.playhead.load(Ordering::Acquire),
                 );
             }
-            *cached_tracks = tracks;
-            *cached_version = v;
+            slot.retired = Some(std::mem::replace(cached_tracks, Arc::clone(&slot.current)));
+            *cached_version = shared.tracks_version.load(Ordering::Acquire);
             sel_dirty = true;
         }
         *was_rendering_audio = rendering_audio;
         let sv = shared.selected_track_version.load(Ordering::Acquire);
-        if sv != *cached_sel_version
-            && let Ok(guard) = shared.selected_track_id.try_lock()
-        {
-            *cached_selected_id = guard.clone();
-            *cached_sel_version = sv;
-            sel_dirty = true;
-        }
-        if sel_dirty {
-            *cached_selected_idx = cached_selected_id
-                .as_deref()
-                .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
+        if sel_dirty || sv != *cached_sel_version {
+            if let Ok(guard) = shared.selected_track_id.try_lock() {
+                *cached_selected_idx = guard
+                    .as_deref()
+                    .and_then(|id| cached_tracks.iter().position(|t| t.id == id));
+                *cached_sel_version = sv;
+            } else {
+                *cached_sel_version = u64::MAX;
+                *cached_selected_idx = None;
+            }
         }
 
         if mode == TransportMode::Stopped {
+            guard.reset();
+            shared.guard_gr_bits.store(0, Ordering::Relaxed);
             *resamp_primed = false;
             *frac_accum = 0.0;
             *ring_l = [0.0; 4];
@@ -272,7 +289,10 @@ impl OutputRenderer {
         let mut pre_delay_rem = pre_delay_start;
         let metro_enabled = shared.metronome_enabled.load(Ordering::Relaxed);
         let metro_params = shared.metronome_params();
-        let master_fx = shared.master_fx_params();
+        // Keep the entire previous preset if the control thread is publishing this block.
+        if let Ok(params) = shared.master_fx.try_lock() {
+            *master_fx = *params;
+        }
         let tracks: &[LoadedTrack] = cached_tracks;
         let selected_idx = *cached_selected_idx;
         let any_solo = tracks.iter().any(|t| t.solo);
@@ -296,7 +316,7 @@ impl OutputRenderer {
                 metro_enabled,
                 &metro_params,
                 any_solo,
-                &master_fx,
+                master_fx,
                 &mut track_gr,
                 &mut master_gr,
             );
@@ -311,8 +331,7 @@ impl OutputRenderer {
 
         for frame in data.chunks_exact_mut(out_ch) {
             let (l, r) = if identity_rate {
-                let (sl, sr) = next_source_frame();
-                (soft_limit(sl), soft_limit(sr))
+                next_source_frame()
             } else {
                 if !*resamp_primed {
                     let (l0, r0) = next_source_frame();
@@ -345,9 +364,10 @@ impl OutputRenderer {
                     ring_r[3] = nr;
                     *frac_accum -= 1.0;
                 }
-                (soft_limit(ol), soft_limit(or))
+                (ol, or)
             };
 
+            let (l, r) = guard.process(l, r);
             peak_l = peak_l.max(l.abs());
             peak_r = peak_r.max(r.abs());
 
@@ -388,6 +408,9 @@ impl OutputRenderer {
         shared
             .output_peak_r_bits
             .store(peak_r.to_bits(), Ordering::Relaxed);
+        shared
+            .guard_gr_bits
+            .store(guard.reduction_db().to_bits(), Ordering::Relaxed);
         shared
             .track_gr_bits
             .store(track_gr.to_bits(), Ordering::Relaxed);
@@ -472,11 +495,48 @@ mod tests {
     }
 
     #[test]
+    fn layout_change_and_parameter_edit_coalesce_without_losing_new_tracks() {
+        let shared = Arc::new(EngineShared::new());
+        shared
+            .mode
+            .store(TransportMode::Playing as u8, Ordering::Release);
+        shared.metronome_enabled.store(false, Ordering::Relaxed);
+        let mut renderer = OutputRenderer::new(Arc::clone(&shared), 1, PROJECT_SAMPLE_RATE);
+        let mut track = tone_track("new", 4096);
+        track.fx_bypass = false;
+        track.use_custom = true;
+        shared.publish_tracks(vec![track.clone()]);
+        track.gain = 0.6;
+        shared.publish_tracks(vec![track]);
+        let mut data = [0.0; 2048];
+        renderer.render(&mut data, |s| s);
+        assert!((data[2047] - 0.3 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        shared.publish_tracks(vec![]);
+        renderer.render(&mut data, |s| s);
+        assert!(data.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn stereo_guard_holds_balance_and_recovers() {
+        let mut guard = PeakGuard::new(PROJECT_SAMPLE_RATE);
+        assert_eq!(guard.process(0.9, -0.5), (0.9, -0.5));
+        for _ in 0..1000 {
+            let (l, r) = guard.process(2.0, -0.5);
+            assert!((l - 0.95).abs() < 1e-6);
+            assert_eq!(l, -4.0 * r);
+        }
+        assert!(guard.reduction_db() > 6.0);
+        for _ in 0..60000 {
+            guard.process(0.0, 0.0);
+        }
+        assert_eq!(guard.process(0.9, -0.5), (0.9, -0.5));
+    }
+
+    #[test]
     fn renderer_fades_from_raw_to_denoised_without_resetting_playhead() {
         let shared = Arc::new(EngineShared::new());
         let raw = tone_track("a", 48_000);
-        *shared.tracks.lock().unwrap() = Arc::new(vec![raw.clone()]);
-        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.publish_tracks(vec![raw.clone()]);
         shared.metronome_enabled.store(false, Ordering::Relaxed);
         shared
             .mode
@@ -493,8 +553,7 @@ mod tests {
             denoise_source: Some(Arc::clone(&raw.samples)),
             ..raw
         };
-        *shared.tracks.lock().unwrap() = Arc::new(vec![clean]);
-        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.publish_tracks(vec![clean]);
         renderer.render(&mut output, |sample| sample);
 
         assert_eq!(output[0], raw_level);
@@ -506,8 +565,7 @@ mod tests {
     #[test]
     fn renderer_plays_tracks_for_f32_and_i16_and_advances_playhead() {
         let shared = Arc::new(EngineShared::new());
-        *shared.tracks.lock().unwrap() = Arc::new(vec![tone_track("a", 48_000)]);
-        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.publish_tracks(vec![tone_track("a", 48_000)]);
         shared.metronome_enabled.store(false, Ordering::Relaxed);
         shared
             .mode
@@ -549,8 +607,7 @@ mod tests {
             .collect();
         let mut tr = tone_track("sine", 1);
         tr.samples = Arc::new(sine);
-        *shared.tracks.lock().unwrap() = Arc::new(vec![tr]);
-        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.publish_tracks(vec![tr]);
         shared.metronome_enabled.store(false, Ordering::Relaxed);
         shared
             .mode

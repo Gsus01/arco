@@ -1,11 +1,9 @@
-import { useRef } from "react";
-import { drawTimelineGrid, drawTimelinePlayhead, seekTimelineAt } from "./timelineCanvas";
-import { useLayeredCanvas } from "./useLayeredCanvas";
+import { drawTimelineGrid, seekTimelineAt } from "./timelineCanvas";
+import { useTimelineCanvas } from "./useTimelineCanvas";
 
 interface TimelineBackdropProps {
   laneWidthPx: number;
   visibleDuration: number;
-  playheadSecs: number;
   bpm: number;
   beatsPerBar: number;
   isRecording: boolean;
@@ -15,20 +13,14 @@ interface TimelineBackdropProps {
 export function TimelineBackdrop({
   laneWidthPx,
   visibleDuration,
-  playheadSecs,
   bpm,
   beatsPerBar,
   isRecording,
   onSeek,
 }: TimelineBackdropProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useLayeredCanvas(
-    canvasRef,
+  const canvasRef = useTimelineCanvas(
     (ctx, w, h) => drawTimelineGrid(ctx, w, h, visibleDuration, bpm, beatsPerBar),
-    [visibleDuration, bpm, beatsPerBar],
-    (ctx, w, h) => drawTimelinePlayhead(ctx, w, h, visibleDuration, playheadSecs, isRecording),
-    [visibleDuration, playheadSecs, isRecording]
+    [visibleDuration, bpm, beatsPerBar]
   );
 
   return (

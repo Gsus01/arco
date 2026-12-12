@@ -1,8 +1,8 @@
 /* =========================================================
-   Unified Top Control Bar (54px)
+   Unified Top Control Bar
    ========================================================= */
 .control-bar {
-  height: 54px;
+  height: 64px;
   flex-shrink: 0;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -38,7 +38,8 @@
 
 .cb-project-group {
   min-width: 0;
-  max-width: 210px;
+  flex: 1;
+  max-width: 245px;
 }
 
 .project-title-input {
@@ -46,7 +47,7 @@
   background: transparent;
   border: 1px solid transparent;
   color: var(--text);
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   padding: 4px 7px;
   border-radius: 5px;
@@ -61,6 +62,20 @@
   background: var(--bg-recessed);
   border-color: var(--border-strong);
   outline: none;
+}
+
+.project-mark {
+  color: #73d1ff;
+  flex: none;
+}
+
+.transport-group .seg-btn {
+  min-width: 36px;
+  height: 36px;
+}
+
+.transport-group .play-seg {
+  color: var(--play);
 }
 
 .play-seg.active {
@@ -96,7 +111,7 @@
 /* Recessed Studio LCD */
 .studio-lcd {
   position: relative;
-  height: 38px;
+  height: 46px;
   display: inline-flex;
   align-items: center;
   gap: 12px;
@@ -145,7 +160,7 @@
 }
 
 .lcd-val-bar {
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.03em;
@@ -169,7 +184,7 @@
 }
 
 .lcd-sub {
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--text-dim);
@@ -214,7 +229,7 @@
 
 /* Global FX Trigger */
 .fx-trigger-btn {
-  height: 32px;
+  height: 38px;
   padding: 0 11px;
   border-radius: 7px;
   border: 1px solid var(--border-subtle);
@@ -261,7 +276,7 @@
 .audio-pill {
   display: inline-flex;
   align-items: center;
-  height: 32px;
+  height: 38px;
   background: var(--bg-recessed);
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
@@ -273,7 +288,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
+  border: none;
+  padding: 0;
+  background: transparent;
+  height: 100%;
 }
 
 .mini-vu-icon {
@@ -283,7 +301,7 @@
 .mini-vu-bar {
   position: relative;
   width: 66px;
-  height: 6px;
+  height: 8px;
   border-radius: 3px;
   background: #232327;
   overflow: hidden;
@@ -297,6 +315,7 @@
 }
 
 .mini-vu-fill {
+  display: block;
   position: relative;
   height: 100%;
   background: var(--play);
@@ -324,7 +343,7 @@
 }
 
 .audio-config-btn {
-  height: 26px;
+  height: 30px;
   padding: 0 9px;
   border: none;
   border-radius: 5px;
@@ -701,4 +720,30 @@
 .camera-pip-pill.recording {
   border-color: rgba(239, 68, 68, 0.7);
   color: #fecaca;
+}
+
+@media (min-width: 900px) {
+  @container (max-width: 1120px) {
+    .control-bar {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 6px;
+      padding: 0 8px;
+    }
+
+    .cb-left,
+    .cb-center,
+    .cb-right {
+      gap: 5px;
+    }
+
+    .cb-right .standalone-btn,
+    .project-mark,
+    .audio-config-btn span {
+      display: none;
+    }
+
+    .mini-vu-bar {
+      width: 40px;
+    }
+  }
 }

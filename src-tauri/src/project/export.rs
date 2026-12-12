@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::audio::denoise::restore_audio;
 use crate::audio::fx::chain::{MasterFxParams, MixChain, MixTrack};
-use crate::audio::{cubic_hermite, soft_limit};
+use crate::audio::{PeakGuard, cubic_hermite};
 use crate::error::{AppError, AppResult};
 use crate::project::model::{
     ExportSummary, Project, Track, effective_denoise, project_master_fx, track_to_mix_track,
@@ -152,11 +152,11 @@ fn finalize_and_write_stereo_wav(
             *r *= scale;
         }
         final_peak = target;
-    } else if sample_peak > 0.95 {
+    } else if sample_peak > PeakGuard::CEILING {
+        let mut guard = PeakGuard::new(sample_rate);
         let mut new_peak = 0.0_f32;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-            *l = soft_limit(*l);
-            *r = soft_limit(*r);
+            (*l, *r) = guard.process(*l, *r);
             new_peak = new_peak.max(l.abs()).max(r.abs());
         }
         final_peak = new_peak;
@@ -450,8 +450,15 @@ mod tests {
         project.reverb.mix = 0.25;
         project.reverb.room_size = 0.60;
         project.reverb.damping = 0.45;
+        project.reverb.pre_delay_ms = 25.0;
         project.master_eq.enabled = true;
         project.master_eq.low_db = 1.5;
+        project.master_eq.low_cut_hz = 95.0;
+        project.master_eq.bell_db = -2.0;
+        project.master_eq.deharsh = 0.6;
+        project.master_compressor.input_db = 2.0;
+        project.master_compressor.attack_ms = 25.0;
+        project.master_compressor.release_ms = 190.0;
         project.master_eq.mid_db = -1.0;
         project.master_eq.high_db = 2.0;
         project.master_compressor.enabled = true;
@@ -547,8 +554,7 @@ mod tests {
             project.master_eq,
             project.master_compressor,
         );
-        *shared.tracks.lock().unwrap() = Arc::new(mix_tracks.to_vec());
-        shared.tracks_version.fetch_add(1, Ordering::Release);
+        shared.publish_tracks(mix_tracks.to_vec());
         shared
             .mode
             .store(TransportMode::Playing as u8, Ordering::Release);

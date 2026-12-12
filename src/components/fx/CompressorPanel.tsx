@@ -1,23 +1,29 @@
 import React from "react";
 import type { CompressorSettings } from "../../types";
-import { formatSignedDb } from "../../utils/format";
+import { FxSlider } from "./FxSlider";
 import { FxModuleCard } from "./FxModuleCard";
 
 const COMP_PRESETS = [
   { id: "light", label: "Suave", amount: 0.25, makeupDb: 0.0 },
-  { id: "balanced", label: "Equilibrado", amount: 0.48, makeupDb: 0.5 },
-  { id: "present", label: "Presente", amount: 0.72, makeupDb: 1.0 },
+  { id: "balanced", label: "Equilibrado", amount: 0.5, makeupDb: 0.5 },
+  { id: "present", label: "Presente", amount: 0.7, makeupDb: 1.0 },
 ] as const;
 
 interface CompressorPanelProps {
   compressor: CompressorSettings;
   grDb: number;
+  peakDb?: number | null;
   bypassed: boolean;
   onChange: (next: CompressorSettings) => void;
 }
 
 export const CompressorPanel: React.FC<CompressorPanelProps> = React.memo(
-  ({ compressor, grDb, bypassed, onChange }) => {
+  ({ compressor, grDb, peakDb, bypassed, onChange }) => {
+    const set = (key: Exclude<keyof CompressorSettings, "enabled">) => (v: number) =>
+      onChange({ ...compressor, enabled: true, [key]: v });
+    const trim = peakDb != null && peakDb > -60
+      ? Math.min(24, Math.max(-12, Math.round((-12 - peakDb) * 2) / 2))
+      : null;
     const grPct = Math.min(100, (grDb / 12) * 100);
 
     return (
@@ -26,7 +32,7 @@ export const CompressorPanel: React.FC<CompressorPanelProps> = React.memo(
         testId="fx-card-compressor"
         enabled={compressor.enabled}
         bypassed={bypassed}
-        defaultOpen={compressor.enabled}
+        defaultOpen={compressor.enabled || peakDb != null}
         onToggleEnabled={() =>
           onChange({ ...compressor, enabled: !compressor.enabled })
         }
@@ -44,13 +50,14 @@ export const CompressorPanel: React.FC<CompressorPanelProps> = React.memo(
         <div className="preset-row">
           {COMP_PRESETS.map((p) => {
             const isMatch =
-              compressor.enabled && Math.abs(compressor.amount - p.amount) < 0.05;
+              compressor.enabled && compressor.amount === p.amount && compressor.makeupDb === p.makeupDb;
             return (
               <button
                 key={p.id}
                 className={`preset-chip ${isMatch ? "active" : ""}`}
                 onClick={() =>
                   onChange({
+                    ...compressor,
                     enabled: true,
                     amount: p.amount,
                     makeupDb: p.makeupDb,
@@ -63,46 +70,22 @@ export const CompressorPanel: React.FC<CompressorPanelProps> = React.memo(
           })}
         </div>
 
-        <label className="fx-slider-row">
-          <span>Cantidad</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0.05}
-            max={1.0}
-            step={0.05}
-            value={compressor.amount}
-            onChange={(e) =>
-              onChange({
-                ...compressor,
-                enabled: true,
-                amount: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{Math.round(compressor.amount * 100)}%</span>
-        </label>
-
-        <label className="fx-slider-row">
-          <span>Salida</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={-3}
-            max={6}
-            step={0.5}
-            value={compressor.makeupDb}
-            onDoubleClick={() => onChange({ ...compressor, makeupDb: 0 })}
-            onChange={(e) =>
-              onChange({
-                ...compressor,
-                enabled: true,
-                makeupDb: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{formatSignedDb(compressor.makeupDb)}</span>
-        </label>
+        {trim != null && (
+          <button type="button" className="preset-chip" onClick={() => set("inputDb")(trim)}
+            title="Acerca el pico original a −12 dBFS antes de comprimir. El ajuste se aplica a la pista.">
+            Pico {peakDb?.toFixed(1)} dBFS · Ajustar entrada {trim > 0 ? "+" : ""}{trim} dB
+          </button>
+        )}
+        <FxSlider label="Entrada" value={compressor.inputDb ?? 0}
+          min={-12} max={24} step={0.5} reset={0} unit="dB" onChange={set("inputDb")} />
+        <FxSlider label="Cantidad" value={compressor.amount}
+          min={0} max={1} step={0.05} reset={0.35} unit="%" onChange={set("amount")} />
+        <FxSlider label="Ataque" value={compressor.attackMs ?? 18}
+          min={3} max={80} step={1} reset={18} unit="ms" onChange={set("attackMs")} />
+        <FxSlider label="Relajación" value={compressor.releaseMs ?? 140}
+          min={45} max={500} step={5} reset={140} unit="ms" onChange={set("releaseMs")} />
+        <FxSlider label="Salida" value={compressor.makeupDb}
+          min={-3} max={6} step={0.5} reset={0} unit="dB" onChange={set("makeupDb")} />
       </FxModuleCard>
     );
   }

@@ -41,9 +41,12 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
 
     useEffect(() => {
       return () => {
-        if (timerRef.current !== null) window.clearInterval(timerRef.current);
+        if (timerRef.current !== null) {
+          window.clearInterval(timerRef.current);
+          onCancelNoiseCapture();
+        }
       };
-    }, []);
+    }, [onCancelNoiseCapture]);
 
     useEffect(() => {
       if (bypassed && capturingTarget !== null) {
@@ -118,7 +121,7 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
           <div className="declip-alert" data-testid="declip-alert">
             <AlertTriangle size={12} aria-hidden="true" />
             <span>
-              {activeTakeClippedSamples} picos saturados detectados en esta toma
+              {activeTakeClippedSamples} muestras con posible saturación
             </span>
           </div>
         )}
@@ -132,6 +135,7 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
         enabled={cardActive}
         bypassed={bypassed}
         loading={processing}
+        badge={activeTakeClippedSamples ? "Saturación" : undefined}
         onToggleEnabled={() =>
           cardActive
             ? onUpdate({ enabled: false, declipEnabled: false })
@@ -163,18 +167,11 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
           <span className="fx-val">{Math.round(denoise.strength * 100)}%</span>
         </label>
 
-        <div className="popover-row">
-          <span>Filtro graves 150 Hz</span>
-          <button
-            className={`switch-pill ${denoise.highPassEnabled ? "on" : ""}`}
-            disabled={!denoise.enabled}
-            onClick={() =>
-              onUpdate({ highPassEnabled: !denoise.highPassEnabled })
-            }
-          >
-            {denoise.highPassEnabled ? "ON" : "OFF"}
+        {denoise.highPassEnabled && (
+          <button type="button" className="preset-chip" onClick={() => onUpdate({ highPassEnabled: false })}>
+            Quitar filtro antiguo de 150 Hz
           </button>
-        </div>
+        )}
 
         <div className="noise-actions-row">
           {isCapturingThis ? (

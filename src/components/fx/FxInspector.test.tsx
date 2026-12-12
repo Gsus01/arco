@@ -17,6 +17,8 @@ const IDLE_TELEMETRY: TelemetrySnapshot = {
   beat: 1,
   beatFraction: 0,
   preDelayRemainingMs: 0,
+  inputActive: false,
+  rawActive: false,
   inputPeak: 0,
   inputRms: 0,
   inputClip: false,
@@ -24,6 +26,7 @@ const IDLE_TELEMETRY: TelemetrySnapshot = {
   outputPeakL: 0,
   outputPeakR: 0,
   trackGrDb: 0,
+  guardGrDb: 0,
   masterGrDb: 0,
   recordingTrackId: null,
   recordingDurationSecs: 0,
@@ -80,6 +83,8 @@ describe("FxInspector component", () => {
         onCaptureNoiseProfile={vi.fn().mockResolvedValue(undefined)}
         onCancelNoiseCapture={vi.fn()}
         onClearNoiseProfile={vi.fn().mockResolvedValue(undefined)}
+        onTogglePlay={vi.fn()}
+        onRewind={vi.fn()}
         onClose={onClose}
       />
     );
@@ -125,6 +130,8 @@ describe("FxInspector component", () => {
         onCaptureNoiseProfile={vi.fn().mockResolvedValue(undefined)}
         onCancelNoiseCapture={vi.fn()}
         onClearNoiseProfile={vi.fn().mockResolvedValue(undefined)}
+        onTogglePlay={vi.fn()}
+        onRewind={vi.fn()}
         onClose={vi.fn()}
       />
     );
@@ -132,13 +139,14 @@ describe("FxInspector component", () => {
     const inspector = screen.getByTestId("fx-inspector");
     expect(inspector).toHaveAttribute("data-mode", "sheet");
     expect(screen.queryByTestId("fx-mode-toggle-btn")).not.toBeInTheDocument();
-    // Bottom sheet shows one module per tab (Reverb / Ruido / EQ / Compresor).
+    // Bottom sheet shows one module per tab (EQ / Compresor / Reverb / Ruido).
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
-      "Reverb",
-      "Ruido",
       "EQ",
       "Compresor",
+      "Reverb",
+      "Ruido",
     ]);
+    fireEvent.click(screen.getByRole("tab", { name: "Reverb" }));
     expect(screen.getByTestId("fx-card-reverb")).toBeInTheDocument();
     expect(screen.queryByTestId("fx-card-eq")).not.toBeInTheDocument();
 

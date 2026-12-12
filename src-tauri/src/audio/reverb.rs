@@ -11,6 +11,9 @@ pub struct ReverbSettings {
     pub room_size: f32,
     /// High-frequency damping in [0.0, 0.9] (higher = warmer, less bow scratch in tail)
     pub damping: f32,
+    /// Zero follows the room size.
+    #[serde(default)]
+    pub pre_delay_ms: f32,
 }
 
 impl Default for ReverbSettings {
@@ -20,6 +23,7 @@ impl Default for ReverbSettings {
             mix: 0.22,
             room_size: 0.58,
             damping: 0.55,
+            pre_delay_ms: 0.0,
         }
     }
 }
@@ -241,7 +245,10 @@ pub struct StereoReverb {
     last_damp: f32,
     cached_fb_gains: [f32; 8],
     cached_damp_a: f32,
-    cached_pre_delay: usize,
+    pre_delay: usize,
+    next_delay: usize,
+    blend: f32,
+    mix: f32,
 }
 
 impl StereoReverb {
@@ -250,7 +257,7 @@ impl StereoReverb {
         let scale = sample_rate as f64 / 48_000.0;
         let sc = |base: usize| ((base as f64 * scale).round() as usize).max(1);
 
-        let pre_cap = ((sr * 0.032).ceil() as usize).max(16);
+        let pre_cap = ((sr * 0.062).ceil() as usize).max(16);
         let er_cap = ((sr * 0.042).ceil() as usize).max(32);
 
         let er_taps_l = ER_TAPS_MS_L.map(|ms| ((ms * 0.001 * sr).round() as usize).max(1));
@@ -295,11 +302,17 @@ impl StereoReverb {
             last_damp: -1.0,
             cached_fb_gains: [0.0; 8],
             cached_damp_a: 0.0,
-            cached_pre_delay: 1,
+            pre_delay: 1,
+            next_delay: 1,
+            blend: 1.0,
+            mix: 0.0,
         }
     }
 
     pub fn clear(&mut self) {
+        if self.last_room < 0.0 {
+            return;
+        }
         self.pre_delay_l.clear();
         self.pre_delay_r.clear();
         self.er_line_l.clear();
@@ -333,37 +346,46 @@ impl StereoReverb {
     #[inline]
     pub fn process_stereo(&mut self, in_l: f32, in_r: f32, settings: ReverbSettings) -> (f32, f32) {
         if !settings.enabled || settings.mix <= 0.0001 {
+            self.clear();
             return (in_l, in_r);
         }
+        let target = settings.mix.clamp(0.0, 0.75);
+        if self.last_room < 0.0 {
+            self.mix = target;
+        } else {
+            self.mix += (target - self.mix) * (125.0 / self.sample_rate);
+        }
         let (wet_l, wet_r) = self.process_wet_only(in_l, in_r, settings);
-        let wet = settings.mix.clamp(0.0, 0.75);
-        let dry = 1.0 - wet * 0.35;
+        let dry = 1.0 - self.mix * 0.30;
         (
-            (in_l * dry + wet_l * wet * 1.65).clamp(-1.5, 1.5),
-            (in_r * dry + wet_r * wet * 1.65).clamp(-1.5, 1.5),
+            in_l * dry + wet_l * self.mix * 1.65,
+            in_r * dry + wet_r * self.mix * 1.65,
         )
     }
 
-    /// Computes ONLY the stereo reverb wet reflection for an auxiliary send bus.
-    /// Enables per-track `reverb_send` amounts feeding one cohesive shared hall!
     #[inline]
-    pub fn process_wet_only(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        settings: ReverbSettings,
-    ) -> (f32, f32) {
-        if !settings.enabled || settings.mix <= 0.0001 {
-            return (0.0, 0.0);
-        }
-
+    fn process_wet_only(&mut self, in_l: f32, in_r: f32, settings: ReverbSettings) -> (f32, f32) {
         let room = settings.room_size.clamp(0.1, 0.94);
         let damp = settings.damping.clamp(0.0, 0.92);
+
+        let delay_ms = if settings.pre_delay_ms > 0.0 {
+            settings.pre_delay_ms.clamp(1.0, 60.0)
+        } else {
+            6.0 + room * 22.0
+        };
+        let delay = (delay_ms * 0.001 * self.sample_rate).round() as usize;
+        if self.last_room < 0.0 {
+            self.pre_delay = delay;
+            self.next_delay = delay;
+            self.blend = 1.0;
+        } else if self.blend >= 1.0 && delay != self.pre_delay {
+            self.next_delay = delay;
+            self.blend = 0.0;
+        }
 
         if (room - self.last_room).abs() > 1e-4 || (damp - self.last_damp).abs() > 1e-4 {
             self.last_room = room;
             self.last_damp = damp;
-            self.cached_pre_delay = ((0.006 + room * 0.022) * self.sample_rate).round() as usize;
             let rt60 = 0.40 + room.powf(1.5) * 3.2;
             let damp_fc = 14_000.0 * (1.0 - damp).powf(1.6) + 1400.0;
             self.cached_damp_a = (-TAU * damp_fc / self.sample_rate).exp();
@@ -374,12 +396,19 @@ impl StereoReverb {
             }
         }
 
-        // Room-scaled pre-delay (6..28 ms) keeps bow attack crisp before room bloom.
-        let pre_delay_samples = self.cached_pre_delay;
+        // Crossfade fixed taps instead of pitch-shifting sustained notes during edits.
         self.pre_delay_l.push(in_l);
         self.pre_delay_r.push(in_r);
-        let pre_l = self.pre_delay_l.read_int(pre_delay_samples);
-        let pre_r = self.pre_delay_r.read_int(pre_delay_samples);
+        let mut pre_l = self.pre_delay_l.read_int(self.pre_delay);
+        let mut pre_r = self.pre_delay_r.read_int(self.pre_delay);
+        if self.blend < 1.0 {
+            pre_l += self.blend * (self.pre_delay_l.read_int(self.next_delay) - pre_l);
+            pre_r += self.blend * (self.pre_delay_r.read_int(self.next_delay) - pre_r);
+            self.blend += 1.0 / (0.015 * self.sample_rate);
+            if self.blend >= 1.0 {
+                self.pre_delay = self.next_delay;
+            }
+        }
 
         // Early reflections (7..36 ms) with 7.5 kHz air-absorption LPF for natural acoustic bloom.
         let er_in_l = self.er_lp_l.process(pre_l * 0.8 + pre_r * 0.2);
@@ -477,6 +506,30 @@ mod tests {
     }
 
     #[test]
+    fn manual_pre_delay_shifts_reflections_and_bypass_drops_old_tail() {
+        let first = |ms| {
+            let mut rev = StereoReverb::new(48000);
+            let settings = ReverbSettings {
+                enabled: true,
+                pre_delay_ms: ms,
+                ..Default::default()
+            };
+            let onset = (0..4096)
+                .find(|&i| {
+                    let x = if i == 0 { 1.0 } else { 0.0 };
+                    rev.process_wet_only(x, x, settings).0.abs() > 1e-6
+                })
+                .unwrap();
+            rev.process_stereo(0.0, 0.0, ReverbSettings::default());
+            for _ in 0..6000 {
+                assert_eq!(rev.process_stereo(0.0, 0.0, settings), (0.0, 0.0));
+            }
+            onset
+        };
+        assert_eq!(first(50.0) - first(10.0), 1920);
+    }
+
+    #[test]
     fn reverb_produces_decaying_stereo_tail_and_respects_bypass() {
         let mut rev = StereoReverb::new(48_000);
         let bypassed = ReverbSettings {
@@ -490,6 +543,7 @@ mod tests {
             mix: 0.35,
             room_size: 0.65,
             damping: 0.5,
+            ..Default::default()
         };
         // Feed a short impulse burst
         for i in 0..480 {
@@ -517,6 +571,7 @@ mod tests {
             mix: 0.45,
             room_size: 0.94,
             damping: 0.15,
+            ..Default::default()
         };
         let mut diff_energy = 0.0_f64;
         let mut total_energy = 0.0_f64;
