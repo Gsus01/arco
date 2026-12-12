@@ -1,6 +1,7 @@
 import React from "react";
 import type { ReverbSettings } from "../../types";
 import { FxModuleCard } from "./FxModuleCard";
+import { FxSlider } from "./FxSlider";
 import { ReverbDecaySvg } from "./ReverbDecaySvg";
 
 const REVERB_PRESETS = [
@@ -17,6 +18,8 @@ interface ReverbPanelProps {
 
 export const ReverbPanel: React.FC<ReverbPanelProps> = React.memo(
   ({ reverb, bypassed, onChange }) => {
+    const set = (key: Exclude<keyof ReverbSettings, "enabled">) => (v: number) =>
+      onChange({ ...reverb, [key]: v });
     return (
       <FxModuleCard
         title="Reverb de sala"
@@ -30,8 +33,8 @@ export const ReverbPanel: React.FC<ReverbPanelProps> = React.memo(
           {REVERB_PRESETS.map((preset) => {
             const isMatch =
               reverb.enabled &&
-              Math.abs(reverb.roomSize - preset.roomSize) < 0.04 &&
-              Math.abs(reverb.mix - preset.mix) < 0.04;
+              reverb.roomSize === preset.roomSize && reverb.mix === preset.mix &&
+              reverb.damping === preset.damping && !reverb.preDelayMs;
             return (
               <button
                 key={preset.id}
@@ -51,65 +54,14 @@ export const ReverbPanel: React.FC<ReverbPanelProps> = React.memo(
           })}
         </div>
 
-        <label className="fx-slider-row">
-          <span>Mezcla</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0}
-            max={0.65}
-            step={0.01}
-            value={reverb.mix}
-            onChange={(e) =>
-              onChange({
-                ...reverb,
-                enabled: true,
-                mix: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{Math.round(reverb.mix * 100)}%</span>
-        </label>
-
-        <label className="fx-slider-row">
-          <span>Tamaño</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0.15}
-            max={0.92}
-            step={0.01}
-            value={reverb.roomSize}
-            onChange={(e) =>
-              onChange({
-                ...reverb,
-                enabled: true,
-                roomSize: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{Math.round(reverb.roomSize * 100)}%</span>
-        </label>
-
-        <label className="fx-slider-row">
-          <span>Calidez</span>
-          <input
-            type="range"
-            className="studio-fader"
-            min={0.05}
-            max={0.9}
-            step={0.01}
-            value={reverb.damping}
-            onChange={(e) =>
-              onChange({
-                ...reverb,
-                enabled: true,
-                damping: parseFloat(e.target.value),
-              })
-            }
-          />
-          <span className="fx-val">{Math.round(reverb.damping * 100)}%</span>
-        </label>
+        <FxSlider label="Mezcla" value={reverb.mix}
+          min={0} max={0.7} step={0.01} reset={0.22} unit="%" onChange={set("mix")} />
+        <FxSlider label="Tamaño" value={reverb.roomSize}
+          min={0.15} max={0.92} step={0.01} reset={0.58} unit="%" onChange={set("roomSize")} />
+        <FxSlider label="Calidez" value={reverb.damping}
+          min={0} max={0.9} step={0.01} reset={0.55} unit="%" onChange={set("damping")} />
+        <FxSlider label="Preretardo" value={reverb.preDelayMs ?? 0}
+          min={0} max={60} step={1} reset={0} unit="ms" onChange={set("preDelayMs")} />
       </FxModuleCard>
     );
   }

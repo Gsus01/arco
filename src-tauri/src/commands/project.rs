@@ -6,14 +6,27 @@ use crate::commands::ProjectSettingsPatch;
 use crate::error::{AppError, AppResult, lock_mutex};
 use crate::project::{
     Project, ProjectEntry, clamp_compressor, clamp_eq, clamp_reverb, default_project,
-    ensure_project_dir, library_project_dir, list_projects, load_project, new_project_dir,
-    save_project,
+    library_project_dir, list_projects, load_project, new_project_dir, save_project,
+    storage::create_project_file,
 };
 use crate::state::{AppState, AppStateInner, WorkspaceState, project_for_ui};
 
 #[tauri::command]
 pub fn get_workspace_state(state: State<'_, AppState>) -> WorkspaceState {
     state.0.workspace_snapshot()
+}
+
+#[tauri::command]
+pub async fn retry_project_save(state: State<'_, AppState>) -> AppResult<()> {
+    let inner = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _writer = lock_mutex(&inner.save_mutex, "save_mutex")?;
+        let dir = lock_mutex(&inner.project_dir, "project_dir")?;
+        let project = lock_mutex(&inner.project, "project")?;
+        inner.flush_pending(&dir, &project)
+    })
+    .await
+    .map_err(|e| AppError::BackgroundTask(e.to_string()))?
 }
 
 fn clean_project_name(name: &str) -> String {
@@ -29,10 +42,21 @@ fn activate_project(
     inner: &AppStateInner,
     dir: PathBuf,
     project: Project,
+    create: bool,
     app: &AppHandle,
 ) -> AppResult<WorkspaceState> {
-    *lock_mutex(&inner.project_dir, "project_dir")? = dir;
-    *lock_mutex(&inner.project, "project")? = project;
+    {
+        let _writer = lock_mutex(&inner.save_mutex, "save_mutex")?;
+        let mut current_dir = lock_mutex(&inner.project_dir, "project_dir")?;
+        let mut current = lock_mutex(&inner.project, "project")?;
+        inner.flush_pending(&current_dir, &current)?;
+        if create {
+            create_project_file(&dir, &project)?;
+        }
+        *current_dir = dir;
+        *current = project;
+    }
+    inner.engine.stop_playback();
     inner.clear_audio_caches();
     inner.engine.seek_samples(0);
     inner.sync_engine(None, Some(app));
@@ -45,11 +69,8 @@ fn create_project_at(
     name: &str,
     app: &AppHandle,
 ) -> AppResult<WorkspaceState> {
-    inner.engine.stop_playback();
-    ensure_project_dir(&dir)?;
     let project = default_project(&clean_project_name(name));
-    save_project(&dir, &project)?;
-    activate_project(inner, dir, project, app)
+    activate_project(inner, dir, project, true, app)
 }
 
 #[tauri::command]
@@ -75,10 +96,14 @@ pub async fn open_project(
 ) -> AppResult<WorkspaceState> {
     let inner = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
-        inner.engine.stop_playback();
         let dir = PathBuf::from(directory);
+        if let Ok(canonical) = dir.canonicalize()
+            && is_current_project(&inner, &canonical)?
+        {
+            return Ok(inner.workspace_snapshot());
+        }
         let project = load_project(&dir)?;
-        activate_project(&inner, dir, project, &app)
+        activate_project(&inner, dir, project, false, &app)
     })
     .await
     .map_err(|e| AppError::BackgroundTask(e.to_string()))?
@@ -121,8 +146,15 @@ pub fn rename_library_project(
     let dir = library_project_dir(&inner.projects_root, &directory)?;
     let name = clean_project_name(&name);
     if is_current_project(inner, &dir)? {
-        lock_mutex(&inner.project, "project")?.name = name;
-        inner.save_current_project();
+        let current_dir = lock_mutex(&inner.project_dir, "project_dir")?;
+        let mut project = lock_mutex(&inner.project, "project")?;
+        if current_dir.canonicalize()? != dir {
+            return Err(AppError::Project("Ha cambiado el proyecto activo.".into()));
+        }
+        let mut next = project.clone();
+        next.name = name;
+        inner.save_locked_project(&current_dir, &next)?;
+        *project = next;
     } else {
         let mut project = load_project(&dir)?;
         project.name = name;
@@ -207,7 +239,14 @@ pub async fn update_project_settings(
             if let Some(hp) = dn.high_pass_enabled {
                 p.denoise.high_pass_enabled = hp;
             }
+            if let Some(declip_en) = dn.declip_enabled {
+                p.denoise.declip_enabled = declip_en;
+            }
+            if let Some(declip_str) = dn.declip_strength {
+                p.denoise.declip_strength = declip_str.clamp(0.0, 1.0);
+            }
         }
+        inner.mark_dirty();
         p.clone()
     };
 
@@ -232,7 +271,7 @@ pub async fn update_project_settings(
     let inner_bg = Arc::clone(&inner);
     let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.save_current_project();
+        inner_bg.autosave(&app_bg);
         if needs_buffer_sync {
             inner_bg.sync_engine(None, Some(&app_bg));
         }

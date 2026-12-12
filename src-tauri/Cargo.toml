@@ -1,6 +1,6 @@
 [package]
 name = "arco"
-version = "0.3.0"
+version = "0.4.0"
 description = "Minimalist native multitrack audio recorder built for acoustic violin overdubbing"
 authors = ["Arco"]
 edition = "2024"

@@ -19,18 +19,25 @@ pub async fn capture_noise_profile(
 ) -> AppResult<Project> {
     let inner = Arc::clone(&state.0);
     let updated = tauri::async_runtime::spawn_blocking(move || {
+        let original_dir = lock_mutex(&inner.project_dir, "project_dir")?.clone();
         let samples = inner.engine.capture_noise_samples(2.0)?;
         let profile = compute_noise_profile(&samples, PROJECT_SAMPLE_RATE);
         let meta =
             summarize_noise_profile(&samples, &profile, PROJECT_SAMPLE_RATE, now_unix_secs());
 
-        let dir = lock_mutex(&inner.project_dir, "project_dir")?.clone();
+        let dir = lock_mutex(&inner.project_dir, "project_dir")?;
+        if *dir != original_dir {
+            return Err(AppError::Cancelled(
+                "Captura cancelada al cambiar de proyecto.".into(),
+            ));
+        }
         let updated = {
             let mut p = lock_mutex(&inner.project, "project")?;
             if let Some(ref tid) = track_id {
-                if ensure_custom_track_fx(&mut p, tid)
-                    && let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid)
-                {
+                if !ensure_custom_track_fx(&mut p, tid) {
+                    return Err(AppError::TrackNotFound(tid.clone()));
+                }
+                if let Some(track) = p.tracks.iter_mut().find(|t| &t.id == tid) {
                     track.fx.denoise.noise_profile = Some(profile);
                     track.fx.denoise.profile_meta = Some(meta);
                     track.fx.denoise.enabled = true;
@@ -79,6 +86,7 @@ pub async fn clear_noise_profile(
             p.denoise.noise_profile = None;
             p.denoise.profile_meta = None;
         }
+        inner.mark_dirty();
         p.clone()
     };
 
@@ -86,7 +94,7 @@ pub async fn clear_noise_profile(
     let inner_bg = Arc::clone(&inner);
     let app_bg = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        inner_bg.save_current_project();
+        inner_bg.autosave(&app_bg);
         inner_bg.sync_engine(None, Some(&app_bg));
     });
 

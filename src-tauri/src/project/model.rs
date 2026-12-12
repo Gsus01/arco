@@ -38,6 +38,12 @@ pub struct Take {
     pub video_height: Option<u32>,
     #[serde(default)]
     pub video_mirrored: bool,
+    /// Peak input level in dBFS measured on save.
+    #[serde(default)]
+    pub peak_db: Option<f32>,
+    /// Number of clipped samples detected in the raw take on save.
+    #[serde(default)]
+    pub clipped_samples: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,7 +153,8 @@ pub fn pan_gains(pan: f32) -> (f32, f32) {
     (angle.cos(), angle.sin())
 }
 
-/// Resolves the effective denoise settings for `track` (returns `None` when bypassed or disabled).
+/// Resolves the effective restoration (denoise and/or de-clip) settings for `track`
+/// (returns `None` when bypassed or both are disabled).
 pub fn effective_denoise<'a>(
     track: &'a Track,
     project: &'a Project,
@@ -156,8 +163,8 @@ pub fn effective_denoise<'a>(
         return None;
     }
     if track.fx.use_custom {
-        track.fx.denoise.enabled.then_some(&track.fx.denoise)
-    } else if !project.fx_bypass && project.denoise.enabled {
+        (track.fx.denoise.enabled || track.fx.denoise.declip_enabled).then_some(&track.fx.denoise)
+    } else if !project.fx_bypass && (project.denoise.enabled || project.denoise.declip_enabled) {
         Some(&project.denoise)
     } else {
         None
@@ -207,6 +214,7 @@ pub fn clamp_reverb(rev: ReverbSettings) -> ReverbSettings {
         enabled: rev.enabled,
         mix: rev.mix.clamp(0.0, 0.70),
         room_size: rev.room_size.clamp(0.15, 0.92),
+        pre_delay_ms: rev.pre_delay_ms.clamp(0.0, 60.0),
         damping: rev.damping.clamp(0.0, 0.90),
     }
 }
@@ -217,6 +225,12 @@ pub fn clamp_eq(eq: EqSettings) -> EqSettings {
         low_db: eq.low_db.clamp(-6.0, 6.0),
         mid_db: eq.mid_db.clamp(-6.0, 6.0),
         high_db: eq.high_db.clamp(-6.0, 6.0),
+        low_cut_hz: eq.low_cut_hz.clamp(0.0, 200.0),
+        bell_hz: eq.bell_hz.clamp(120.0, 8000.0),
+        bell_q: eq.bell_q.clamp(0.5, 8.0),
+        bell_db: eq.bell_db.clamp(-12.0, 6.0),
+        deharsh_hz: eq.deharsh_hz.clamp(1800.0, 8000.0),
+        deharsh: eq.deharsh.clamp(0.0, 1.0),
     }
 }
 
@@ -224,6 +238,9 @@ pub fn clamp_compressor(comp: CompressorSettings) -> CompressorSettings {
     CompressorSettings {
         enabled: comp.enabled,
         amount: comp.amount.clamp(0.0, 1.0),
+        input_db: comp.input_db.clamp(-12.0, 24.0),
+        attack_ms: comp.attack_ms.clamp(3.0, 80.0),
+        release_ms: comp.release_ms.clamp(45.0, 500.0),
         makeup_db: comp.makeup_db.clamp(-3.0, 6.0),
     }
 }
@@ -293,6 +310,8 @@ mod tests {
             video_width: Some(1280),
             video_height: Some(720),
             video_mirrored: true,
+            peak_db: None,
+            clipped_samples: 0,
         };
         let value = serde_json::to_value(&take).expect("serialize Take");
         assert_eq!(value["videoFileName"], "take_video_1234.mp4");

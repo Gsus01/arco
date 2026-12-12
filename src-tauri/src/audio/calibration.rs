@@ -223,7 +223,7 @@ pub fn run_loopback_calibration(
             input_device_id.map(|s| s.to_string()),
             raw_input_mode,
             move || channel_mode,
-            move |_peak, _rms, _clipped, samples_48k| {
+            move |_peak, _rms, _clip_hits, samples_48k| {
                 if !started_in.load(Ordering::Acquire) || done_in.load(Ordering::Acquire) {
                     return;
                 }

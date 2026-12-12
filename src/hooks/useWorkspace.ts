@@ -9,6 +9,7 @@ import type {
   AudioConfig,
   AudioDeviceList,
   Project,
+  ProjectSaveError,
   TelemetrySnapshot,
   WorkspaceState,
 } from "../types";
@@ -27,7 +28,6 @@ function definedOnly<T extends object>(obj: T): Partial<T> {
   return out;
 }
 
-/** Optimistic local mirror of `update_project_settings` (backend reply stays authoritative). */
 export function findNewlySavedTakeId(
   prevProject: Project | null,
   nextProject: Project,
@@ -101,7 +101,9 @@ export function useWorkspace({
   const [savingTake, setSavingTake] = useState<SavingTakeState | null>(null);
   const [isStartingPlayback, setIsStartingPlayback] = useState(false);
   const playbackStartRef = useRef<Promise<void> | null>(null);
+  const recordPendingRef = useRef(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<ProjectSaveError | null>(null);
 
   const projectRef = useRef<Project | null>(null);
   projectRef.current = project;
@@ -110,7 +112,7 @@ export function useWorkspace({
   const savingTakeRef = useRef(savingTake);
   savingTakeRef.current = savingTake;
 
-  const denoiseTimerRef = useRef<number | null>(null);
+  const pendingDenoise = useRef<{ timer: number; save: () => Promise<void> } | null>(null);
   const tapTimesRef = useRef<number[]>([]);
 
   const onBeforeRecordStartRef = useRef(onBeforeRecordStart);
@@ -154,6 +156,21 @@ export function useWorkspace({
     }, 3800);
   }, []);
 
+  useEffect(() => {
+    const subscription = api.onSaveError(setSaveError);
+    return () => { void subscription.then((unlisten) => unlisten()); };
+  }, []);
+
+  const retrySave = async () => {
+    try {
+      await api.retryProjectSave();
+      setSaveError((current) => current === saveError ? null : current);
+      flashStatus("Proyecto guardado.");
+    } catch (error) {
+      setSaveError({ projectDir, message: String(error) });
+    }
+  };
+
   const resyncProject = useCallback(() => {
     api
       .getWorkspaceState()
@@ -195,9 +212,7 @@ export function useWorkspace({
       .catch((e) => flashStatus(`Error listando dispositivos: ${e}`));
 
     return () => {
-      if (denoiseTimerRef.current !== null) {
-        window.clearTimeout(denoiseTimerRef.current);
-      }
+      if (pendingDenoise.current) window.clearTimeout(pendingDenoise.current.timer);
     };
   }, [flashStatus]);
 
@@ -316,22 +331,16 @@ export function useWorkspace({
           ),
         };
       });
-      if (denoiseTimerRef.current !== null) {
-        window.clearTimeout(denoiseTimerRef.current);
-      }
-      denoiseTimerRef.current = window.setTimeout(() => {
-        denoiseTimerRef.current = null;
-        if (trackId) {
-          void updateTrackFx(trackId, {
-            bypass: false,
-            denoise: { enabled: true, strength },
-          });
-        } else {
-          void updateProject({
-            denoise: { enabled: true, strength },
-          });
-        }
+      if (pendingDenoise.current) window.clearTimeout(pendingDenoise.current.timer);
+      const denoise = { enabled: true, strength };
+      const save = () => trackId
+        ? updateTrackFx(trackId, { bypass: false, denoise })
+        : updateProject({ denoise });
+      const timer = window.setTimeout(() => {
+        pendingDenoise.current = null;
+        void save();
       }, 150);
+      pendingDenoise.current = { timer, save };
     },
     [updateProject, updateTrackFx]
   );
@@ -413,10 +422,8 @@ export function useWorkspace({
     }
   }, [isRecordingActive, flashStatus]);
 
-  const startOrStopRecord = useCallback(
+  const changeRecording = useCallback(
     async (trackId?: string) => {
-      if (savingTakeRef.current) return;
-
       if (isRecordingActive()) {
         const snapshot = lastLiveRecRef.current;
         const wasRecording =
@@ -431,6 +438,7 @@ export function useWorkspace({
           const updated = await api.stopRecord(true);
           let finalProject = updated;
           const savedTakeId = findNewlySavedTakeId(prevProject, updated, recTrackId);
+          let videoError: string | null = null;
           if (recTrackId && savedTakeId && onFinishVideoRecordRef.current) {
             try {
               const withVideo = await onFinishVideoRecordRef.current(
@@ -439,14 +447,25 @@ export function useWorkspace({
               );
               if (withVideo) finalProject = withVideo;
             } catch (ve) {
-              flashStatus(`Toma de audio guardada; error guardando vídeo: ${ve}`);
+              videoError = String(ve);
             }
           } else if (onDiscardVideoRecordRef.current) {
             await onDiscardVideoRecordRef.current();
           }
           setProject(finalProject);
-          if (savedTakeId) {
-            flashStatus("Toma guardada.");
+          if (videoError) {
+            flashStatus(`Audio guardado. No se pudo guardar el vídeo. ${videoError}`);
+          } else if (savedTakeId) {
+            const savedTrack = finalProject.tracks.find((t) => t.id === recTrackId);
+            const savedTake = savedTrack?.takes.find((tk) => tk.id === savedTakeId);
+            const clippedCount = savedTake?.clippedSamples ?? 0;
+            if (clippedCount > 0) {
+              flashStatus(
+                `Toma guardada con saturación (${clippedCount} picos) — actívalo en FX › Ruido › De-clip para repararla.`
+              );
+            } else {
+              flashStatus("Toma guardada.");
+            }
           } else if (wasRecording) {
             flashStatus("No se recibió audio del micrófono; no se guardó la toma.");
           }
@@ -454,6 +473,7 @@ export function useWorkspace({
           if (onDiscardVideoRecordRef.current) {
             await onDiscardVideoRecordRef.current().catch(() => {});
           }
+          resyncProject();
           flashStatus(`Error guardando toma: ${e}`);
         } finally {
           setSavingTake(null);
@@ -472,10 +492,8 @@ export function useWorkspace({
       onBeforeRecordStartRef.current();
       lastLiveRecRef.current = null;
       if (!(await ensureMicrophone())) return;
-      if (onStartVideoRecordRef.current) {
-        await onStartVideoRecordRef.current();
-      }
       try {
+        await onStartVideoRecordRef.current?.();
         await api.startRecord(target);
       } catch (e) {
         if (onDiscardVideoRecordRef.current) {
@@ -484,11 +502,22 @@ export function useWorkspace({
         flashStatus(`No se pudo iniciar la grabación: ${e}`);
       }
     },
-    [isRecordingActive, lastLiveRecRef, telemetryRef, flashStatus, ensureMicrophone]
+    [isRecordingActive, lastLiveRecRef, telemetryRef, flashStatus, ensureMicrophone, resyncProject]
   );
 
+  const startOrStopRecord = useCallback(async (trackId?: string) => {
+    if (recordPendingRef.current || savingTakeRef.current || playbackStartRef.current) return;
+    recordPendingRef.current = true;
+    try {
+      await changeRecording(trackId);
+    } finally {
+      recordPendingRef.current = false;
+    }
+  }, [changeRecording]);
+
   const discardRecord = useCallback(async () => {
-    if (!isRecordingActive()) return;
+    if (recordPendingRef.current || !isRecordingActive()) return;
+    recordPendingRef.current = true;
     lastLiveRecRef.current = null;
     try {
       const updated = await api.stopRecord(false);
@@ -499,6 +528,8 @@ export function useWorkspace({
       flashStatus("Toma descartada.");
     } catch (e) {
       flashStatus(`Error descartando toma: ${e}`);
+    } finally {
+      recordPendingRef.current = false;
     }
   }, [isRecordingActive, lastLiveRecRef, flashStatus]);
 
@@ -585,11 +616,11 @@ export function useWorkspace({
   );
 
   const seek = useCallback((secs: number) => {
-    void api.seek(secs);
-  }, []);
+    if (!isRecordingActive()) void api.seek(secs);
+  }, [isRecordingActive]);
 
   const togglePlay = useCallback(async () => {
-    if (playbackStartRef.current || savingTakeRef.current) return;
+    if (recordPendingRef.current || playbackStartRef.current || savingTakeRef.current) return;
     if (isRecordingActive()) {
       await startOrStopRecord();
       return;
@@ -654,8 +685,16 @@ export function useWorkspace({
   /** Swaps the workspace to the project returned by an open/create command. */
   const switchWorkspace = useCallback(
     async (load: () => Promise<WorkspaceState>, verb: "abierto" | "creado") => {
+      if (recordPendingRef.current || isRecordingActive()) return false;
       try {
+        const pending = pendingDenoise.current;
+        if (pending) {
+          window.clearTimeout(pending.timer);
+          pendingDenoise.current = null;
+          await pending.save();
+        }
         const ws = await load();
+        setSaveError((current) => current?.projectDir === ws.projectDir ? current : null);
         setProjectDir(ws.projectDir);
         setProject(ws.project);
         setSelectedTrackId(ws.project.tracks[0]?.id ?? null);
@@ -669,7 +708,7 @@ export function useWorkspace({
         return false;
       }
     },
-    [flashStatus]
+    [flashStatus, isRecordingActive]
   );
 
   const openProject = useCallback(async () => {
@@ -709,6 +748,8 @@ export function useWorkspace({
     savingTake,
     isStartingPlayback,
     statusMessage,
+    saveError: saveError?.projectDir === projectDir ? saveError.message : null,
+    retrySave,
     flashStatus,
     refreshDevices,
     updateProject,

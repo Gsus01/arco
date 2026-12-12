@@ -390,7 +390,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, collage, onCl
               </div>
 
               <div className="popover-row">
-                <span>Normalizar volumen final (−1 dBFS)</span>
+                <span>Normalizar volumen final (≈ −1 dBTP)</span>
                 <button
                   type="button"
                   className={`switch-pill ${normalize ? "on" : ""}`}
@@ -549,7 +549,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, collage, onCl
                 </div>
 
                 <div className="popover-row">
-                  <span>Normalizar audio maestro (−1 dBFS)</span>
+                  <span>Normalizar audio maestro (≈ −1 dBTP)</span>
                   <button
                     type="button"
                     className={`switch-pill ${normalize ? "on" : ""}`}
@@ -630,7 +630,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, collage, onCl
 
               {(individualAudioMode === "trackAudio" || includeMasterWav) && (
                 <div className="popover-row">
-                  <span>Normalizar volumen (−1 dBFS)</span>
+                  <span>Normalizar volumen (≈ −1 dBTP)</span>
                   <button
                     type="button"
                     className={`switch-pill ${normalize ? "on" : ""}`}

@@ -55,6 +55,9 @@ fn open_streams(
     *out_slot = None;
     shared.input_active.store(false, Ordering::Release);
     shared.streams_lost.store(false, Ordering::Release);
+    shared.raw_active.store(false, Ordering::Release);
+    shared.input_peak_bits.store(0, Ordering::Relaxed);
+    shared.input_rms_bits.store(0, Ordering::Relaxed);
 
     shared
         .input_channel_mode
@@ -79,15 +82,18 @@ fn open_streams(
             move || {
                 InputChannelMode::from_u8(shared_mode.input_channel_mode.load(Ordering::Relaxed))
             },
-            move |peak, rms, clipped, samples_48k| {
+            move |peak, rms, clip_hits, samples_48k| {
                 shared_cb
                     .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
+                    .fetch_max(peak.to_bits(), Ordering::Relaxed);
                 shared_cb
                     .input_rms_bits
                     .store(rms.to_bits(), Ordering::Relaxed);
-                if clipped {
+                if clip_hits > 0 {
                     shared_cb.input_clip.store(true, Ordering::Relaxed);
+                    shared_cb
+                        .input_clip_count
+                        .fetch_add(u64::from(clip_hits), Ordering::Relaxed);
                 }
                 if shared_cb.capture_enabled.load(Ordering::Acquire)
                     || shared_cb.noise_capture_enabled.load(Ordering::Acquire)
@@ -101,11 +107,14 @@ fn open_streams(
             },
         ) {
             Ok(stream) => {
+                shared
+                    .raw_active
+                    .store(stream.raw_active, Ordering::Release);
                 *in_slot = Some(InputStreamHandle::WasapiRaw(stream));
                 shared.input_active.store(true, Ordering::Release);
             }
             Err(e) => {
-                eprintln!("[Arco] WASAPI RAW capture unavailable ({e}); trying fallback");
+                eprintln!("[Arco] WASAPI capture unavailable ({e})");
             }
         }
     }

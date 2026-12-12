@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import {
+  AudioLines,
   ChevronDown,
   Circle,
   Download,
@@ -26,7 +27,7 @@ import type {
   Project,
   TelemetrySnapshot,
 } from "../types";
-import { formatTime } from "../utils/format";
+import { formatDbfs, formatTime } from "../utils/format";
 import { AudioSettingsPopover } from "./AudioSettingsPopover";
 import { CameraPopover } from "./CameraPopover";
 import { projectHasGlobalFx } from "./fx/fxHelpers";
@@ -188,6 +189,10 @@ export const TopBar: React.FC<TopBarProps> = ({
     100,
     Math.round(Math.pow(telemetry.inputPeak, 0.55) * 100)
   );
+  const meterRmsPct = Math.min(
+    100,
+    Math.round(Math.pow(telemetry.inputRms, 0.55) * 100)
+  );
   const beatDots = useMemo(
     () => Array.from({ length: project.beatsPerBar }, (_, i) => i + 1),
     [project.beatsPerBar]
@@ -222,6 +227,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="control-bar">
       <div className="cb-left">
+        <AudioLines className="project-mark" size={25} aria-hidden="true" />
         <div className="cb-project-group">
           <input
             className="project-title-input"
@@ -241,7 +247,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               closePopovers();
               onOpenProjects();
             }}
-            disabled={isRecordingSession}
+            disabled={isRecordingSession || savingTake}
             aria-label="Proyectos"
             title="Proyectos guardados"
           >
@@ -253,7 +259,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="seg-btn"
                 data-testid="btn-new-project"
                 onClick={onNewProject}
-                disabled={isRecordingSession}
+                disabled={isRecordingSession || savingTake}
                 aria-label="Nuevo proyecto"
                 title="Nuevo proyecto"
               >
@@ -263,7 +269,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="seg-btn"
                 data-testid="btn-open-project"
                 onClick={onOpenProject}
-                disabled={isRecordingSession}
+                disabled={isRecordingSession || savingTake}
                 aria-label="Abrir proyecto"
                 title="Abrir proyecto"
               >
@@ -278,9 +284,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               closePopovers();
               onOpenExport();
             }}
-            disabled={isRecordingSession}
-            aria-label="Exportar mezcla WAV"
-            title="Exportar mezcla WAV"
+            disabled={isRecordingSession || savingTake}
+            aria-label="Exportar audio o vídeo"
+            title="Exportar audio o vídeo"
           >
             <Download size={14} />
           </button>
@@ -294,11 +300,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="seg-btn"
             data-testid="transport-rewind"
             onClick={onRewind}
-            disabled={isRecordingSession}
+            disabled={isRecordingSession || savingTake}
             aria-label="Volver al inicio"
             title="Volver al inicio (Enter / 0)"
           >
-            <SkipBack size={15} />
+            <SkipBack size={17} />
           </button>
           <button
             className="seg-btn"
@@ -307,7 +313,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Parar"
             title="Parar"
           >
-            <Square size={13} fill="currentColor" />
+            <Square size={15} fill="currentColor" />
           </button>
           <button
             className={`seg-btn play-seg ${isPlaying ? "active" : ""}`}
@@ -322,7 +328,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             {isStartingPlayback ? (
               <Loader2 size={14} className="spin" aria-hidden="true" />
             ) : (
-              <Play size={14} fill="currentColor" />
+              <Play size={17} fill="currentColor" />
             )}
           </button>
           <button
@@ -334,7 +340,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-pressed={isRecordingSession}
             title="Grabar (R)"
           >
-            <Circle size={13} fill="currentColor" />
+            <Circle size={16} fill="currentColor" />
           </button>
         </div>
 
@@ -464,7 +470,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 camera.enabled && isRecordingSession ? "recording" : ""
               }`}
               data-testid="camera-toggle-btn"
-              disabled={isRecordingSession}
+              disabled={isRecordingSession || savingTake}
               onClick={() => void camera.toggleEnabled()}
               aria-label="Cámara de vídeo"
               aria-pressed={camera.enabled}
@@ -532,24 +538,37 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <div className="popover-anchor" ref={audioAnchorRef}>
           <div className="audio-pill">
-            <div
+            <button
+              aria-label="Reiniciar indicador de saturación de entrada"
               className="mini-vu"
               onClick={() => void api.resetInputClip()}
-              title={`Entrada: ${activeInputName}`}
+              title={`Entrada: ${activeInputName} · Pico ${formatDbfs(
+                telemetry.inputPeak
+              )} · RMS ${formatDbfs(telemetry.inputRms)}${
+                telemetry.inputClipCount > 0
+                  ? ` · ${telemetry.inputClipCount} picos saturados (clic para reiniciar)`
+                  : telemetry.inputClip
+                  ? " · Saturación (clic para reiniciar)"
+                  : ""
+              }`}
             >
               <Mic size={12} className="mini-vu-icon" />
-              <div className="mini-vu-bar">
-                <div
+              <span className="mini-vu-bar">
+                <span
+                  className="mini-vu-rms"
+                  style={{ width: `${meterRmsPct}%` }}
+                />
+                <span
                   className={`mini-vu-fill ${
                     meterPct > 90 ? "hot" : meterPct > 72 ? "warm" : ""
                   }`}
                   style={{ width: `${meterPct}%` }}
                 />
-              </div>
+              </span>
               <span
                 className={`mini-clip-dot ${telemetry.inputClip ? "lit" : ""}`}
               />
-            </div>
+            </button>
 
             <button
               className={`audio-config-btn ${openPopover === "audio" ? "open" : ""}`}
@@ -576,10 +595,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               audioConfig={audioConfig}
               devices={devices}
               latencyCompensationMs={project.latencyCompensationMs}
+              inputPeak={telemetry.inputPeak}
+              inputRms={telemetry.inputRms}
+              rawActive={telemetry.rawActive}
+              inputActive={telemetry.inputActive}
+              stopped={telemetry.mode === "stopped"}
+              inputClip={telemetry.inputClip}
+              inputClipCount={telemetry.inputClipCount}
               isRecordingSession={isRecordingSession}
               onRefreshDevices={onRefreshDevices}
               onAudioConfigChange={onAudioConfigChange}
               onUpdateProject={onUpdateProject}
+              onResetInputClip={() => void api.resetInputClip()}
               onOpenCalibration={() => {
                 setOpenPopover(null);
                 onOpenCalibration();

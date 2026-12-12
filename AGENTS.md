@@ -46,11 +46,11 @@ flowchart TD
   - `src/platform/`: `tauriBackend.ts` (comandos/eventos IPC), `dialogs.ts` (diálogos de carpetas/WAV, solo escritorio), `capabilities.ts` (capacidades por plataforma detectadas por UA Android: librería de proyectos vs selectores de carpeta, compartir WAV, permiso de micrófono, atajos, escala UI, WASAPI RAW y modo FX por defecto) y `storage.ts` (persistencia segura en `localStorage`).
   - `src/mockBackend.ts`: backend interactivo en memoria para preview web y tests E2E/unitarios.
 - `src/types.ts` y `src/utils/format.ts`: tipos compartidos que espejan `#[serde(rename_all = "camelCase")]` de Rust y utilidades puras de formato.
-- `src/components/`: `TopBar`, `MetronomePopover`, `AudioSettingsPopover`, `CameraPopover`, `CameraPreviewPip`, `TrackList`, `TrackRow`, `RecordingHud`, `StatusBar`, `WaveformCanvas`, `TimelineRuler`, `useLayeredCanvas`, `NumberStepper`, `PanKnob`, `ExportModal` (pestañas Audio WAV, Montaje MP4 con vista previa `VideoCollagePreview` y Pistas de vídeo individuales sincronizadas; en Android exporta a la caché de la app y ofrece Compartir / Guardar en Descargas), `ProjectManagerModal` (gestor de proyectos integrado: listar, crear, abrir, renombrar, borrar), `CalibrationModal`, `ShortcutsModal`.
+- `src/components/`: `TopBar`, `MetronomePopover`, `AudioSettingsPopover`, `CameraPopover`, `CameraPreviewPip`, `TrackList`, `TrackRow`, `RecordingHud`, `StatusBar`, `WaveformCanvas`, `TimelineRuler`, `useTimelineCanvas`, `NumberStepper`, `PanKnob`, `ExportModal` (pestañas Audio WAV, Montaje MP4 con vista previa `VideoCollagePreview` y Pistas de vídeo individuales sincronizadas; en Android exporta a la caché de la app y ofrece Compartir / Guardar en Descargas), `ProjectManagerModal` (gestor de proyectos integrado: listar, crear, abrir, renombrar, borrar), `CalibrationModal`, `ShortcutsModal`.
 - `src/components/fx/`:
   - `FxInspector.tsx` + `fxHelpers.ts`: orquestador y helpers puros de estado FX (global / propio / desactivado).
-  - `FxPanelContainer.tsx`: contenedor de presentación (`docked`, `floating` y `sheet`: bottom sheet táctil con pestañas Reverb / Ruido / EQ / Compresor) con drag/resize y medidor estéreo de salida.
-  - Paneles memoizados independientes: `ReverbPanel`, `DenoisePanel`, `EqPanel`, `CompressorPanel`, más `FxModuleCard` y visualizadores (`ReverbDecaySvg`, `NoiseSpectrumCanvas`, `EqCurveSvg`).
+  - `FxPanelContainer.tsx`: contenedor de presentación (`docked`, `floating` y `sheet`: bottom sheet táctil con pestañas EQ / Compresor / Reverb / Ruido y transporte de escucha) con drag/resize y medidor estéreo de salida.
+  - Paneles memoizados independientes: `ReverbPanel`, `DenoisePanel`, `EqPanel`, `CompressorPanel`, más `SoundPresets` (perfiles y comparación A/B), `FxModuleCard`, `FxSlider` y visualizadores (`ReverbDecaySvg`, `NoiseSpectrumCanvas`, `EqCurveSvg`).
 - `src/styles/`: hojas modulares importadas en orden determinista desde `src/styles/index.css` (`tokens.css`, `base.css`, `topbar.css`, `timeline.css`, `tracks.css`, `fx-inspector.css`, `modals.css`, `responsive.css`). `responsive.css` va el último: safe areas (`viewport-fit=cover`), objetivos táctiles ≥44 px con `pointer: coarse`, transporte inferior en zona de pulgar (≤899 px o pantallas táctiles bajas) y `touch-action` para los gestos.
 
 ### Backend Rust (`src-tauri/src/`)
@@ -58,7 +58,7 @@ flowchart TD
 - `error.rs`: tipo de error de dominio `AppError` (`thiserror`, serializable para Tauri) y helpers seguros de bloqueo de `Mutex` sin `.unwrap()`.
 - `state/`:
   - `mod.rs`: `AppState`, `AppStateInner`, `WorkspaceState`, `AppState::with_projects_root` (costura para almacenamiento móvil) y saneado `project_for_ui`.
-  - `persistence.rs`: escritura coalescida y ordenada por secuencia de `project.json`.
+  - `persistence.rs`: escritura coalescida y ordenada por secuencia de `project.json`. Los cambios pendientes se guardan antes de cambiar de proyecto. Si falla el autoguardado, `arco:save-error` permite reintentar desde la interfaz con `retry_project_save`.
   - `sync.rs`: caché de buffers raw y denoised con deduplicación en vuelo (`Condvar`), límite de memoria y sincronización con el motor RT.
 - `commands/`: handlers `#[tauri::command]` agrupados por dominio (`project.rs` incl. librería de proyectos, `tracks.rs`, `transport.rs`, `fx.rs`, `audio.rs`, `export.rs` incl. `export_video_collage` / `export_video_individual`, `video.rs` para streaming binario de clips a `takes/`, `mobile.rs` = puente Android: permisos de micrófono y cámara, compartir/Descargas WAV+MP4 y render hardware vía `ArcoPlugin`) y DTOs de parche en `mod.rs`.
 - `video/`: módulo puro de vídeo multipista (`layout.rs` para geometría par de celdas 1..6+ pistas × `9:16` / `16:9` / `1:1` / `4:5` y cálculo de alineación `compute_video_alignment`; `ffmpeg.rs` para construcción de `filter_complex`, resolución del *sidecar* `ffmpeg` y progreso en vivo `-progress pipe:1`).
@@ -71,7 +71,8 @@ flowchart TD
 - `audio/`:
   - `engine/`: motor RT modular (`mod.rs`, `transport.rs`, `capture.rs`, `renderer.rs`, `device_thread.rs`, `telemetry.rs`). `device_thread.rs` reabre los streams cuando cpal reporta `DeviceNotAvailable`/`StreamInvalidated` (auriculares, USB-C, cambio de ruta AAudio) e `input_active` impide grabar sin entrada abierta.
   - `fx/`: `chain.rs` (`MixChain` + `MixTrack` + `MasterFxParams` compartidos entre tiempo real y exportación), `eq.rs`, `compressor.rs`, `mod.rs`.
-  - `win_capture.rs` (WASAPI RAW en Windows), `denoise.rs` (STFT + filtro pasa-altos 150 Hz), `reverb.rs`, `calibration.rs` (chirps en cuadratura).
+  - `TrackExchange` prepara estados DSP en el hilo de control y recupera las pistas retiradas. El callback lee `MasterFxParams` con `try_lock` y conserva los parámetros previos si el hilo de control está publicando un cambio. `PeakGuard` limita picos de muestra en estéreo al reproducir y al exportar sin normalización.
+  - `win_capture.rs` (WASAPI RAW en Windows), `denoise.rs` (STFT y filtro fijo de 150 Hz para compatibilidad con proyectos anteriores), `reverb.rs`, `calibration.rs` (chirps en cuadratura).
 
 ## 2. Comandos de desarrollo y verificación
 

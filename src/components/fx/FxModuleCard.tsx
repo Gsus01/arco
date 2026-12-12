@@ -10,6 +10,7 @@ interface FxModuleCardProps {
   defaultOpen?: boolean;
   bypassed?: boolean;
   testId?: string;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
@@ -22,6 +23,7 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
   defaultOpen = true,
   bypassed = false,
   testId,
+  footer,
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
@@ -35,35 +37,35 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
       data-testid={testId}
       aria-label={title}
     >
-      <div className="fx-card-header" onClick={() => setOpen((v) => !v)}>
-        <div className="fx-card-left">
-          {onToggleEnabled ? (
-            <button
-              type="button"
-              className={`fx-power-btn ${enabled && !bypassed ? "on" : ""}`}
-              data-testid={testId ? `${testId}-power` : undefined}
-              aria-label={
-                enabled ? `Desactivar ${title}` : `Activar ${title}`
-              }
-              aria-pressed={enabled && !bypassed}
-              disabled={bypassed}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!bypassed) onToggleEnabled();
-              }}
-              title={
-                bypassed
-                  ? "Activa los FX primero"
-                  : enabled
-                  ? "Desactivar módulo"
-                  : "Activar módulo"
-              }
-            >
-              <Power size={11} />
-            </button>
-          ) : (
-            <span className={`fx-led-dot ${enabled && !bypassed ? "on" : ""}`} />
-          )}
+      <div className="fx-card-header">
+        {onToggleEnabled ? (
+          <button
+            type="button"
+            className={`fx-power-btn ${enabled && !bypassed ? "on" : ""}`}
+            data-testid={testId ? `${testId}-power` : undefined}
+            aria-label={
+              enabled ? `Desactivar ${title}` : `Activar ${title}`
+            }
+            aria-pressed={enabled && !bypassed}
+            disabled={bypassed}
+            onClick={() => {
+              if (!enabled) setOpen(true);
+              onToggleEnabled();
+            }}
+            title={
+              bypassed
+                ? "Activa los FX primero"
+                : enabled
+                ? "Desactivar módulo"
+                : "Activar módulo"
+            }
+          >
+            <Power size={11} />
+          </button>
+        ) : (
+          <span className={`fx-led-dot ${enabled && !bypassed ? "on" : ""}`} />
+        )}
+        <button type="button" className="fx-card-left" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="fx-card-title">{title}</span>
           {loading && !bypassed ? (
             <span className="fx-card-badge loading">
@@ -73,16 +75,26 @@ export const FxModuleCard: React.FC<FxModuleCardProps> = ({
           ) : (
             badge && <span className="fx-card-badge">{badge}</span>
           )}
-        </div>
-        <span className="fx-card-chevron">
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </span>
+          <span className="fx-card-chevron">
+            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </span>
+        </button>
       </div>
 
       {open && (
-        <fieldset className={`fx-card-body ${bodyLocked ? "locked" : ""}`} disabled={bodyLocked}>
-          {children}
-        </fieldset>
+        <>
+          <fieldset className={`fx-card-body ${bodyLocked ? "locked" : ""}`} disabled={bodyLocked}>
+            {children}
+          </fieldset>
+          {footer && (
+            <fieldset
+              className={`fx-card-footer ${bypassed ? "locked" : ""}`}
+              disabled={bypassed}
+            >
+              {footer}
+            </fieldset>
+          )}
+        </>
       )}
     </section>
   );

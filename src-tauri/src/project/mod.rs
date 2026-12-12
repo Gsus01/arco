@@ -13,6 +13,6 @@ pub use model::{
     project_master_fx, track_to_mix_track,
 };
 pub use storage::{
-    compute_peaks, default_projects_root, ensure_project_dir, load_project, project_json_path,
-    read_wav_mono, save_project, takes_dir, write_wav_f32_mono, write_wav_i24_stereo,
+    compute_peaks, default_projects_root, ensure_project_dir, load_project, read_wav_mono,
+    save_project, takes_dir, write_wav_f32_mono, write_wav_i24_stereo,
 };

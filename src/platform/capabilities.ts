@@ -45,7 +45,7 @@ export function detectPlatformCapabilities(
     needsCameraPermission: isMobile,
     hasKeyboardShortcuts: !isMobile,
     canScaleUi: !isMobile,
-    hasRawInputToggle: !isMobile,
+    hasRawInputToggle: /Windows NT/i.test(userAgent),
     supportsFloatingFx: !isMobile,
     defaultFxMode: isMobile ? "sheet" : "floating",
   };

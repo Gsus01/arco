@@ -11,7 +11,8 @@ const SHORTCUT_GROUPS = [
     items: [
       { keys: ["Espacio"], desc: "Reproducir / Parar (o guardar toma)" },
       { keys: ["R"], desc: "Grabar en la pista seleccionada / Parar y guardar" },
-      { keys: ["Esc"], desc: "Descartar grabación / Cerrar paneles" },
+      { keys: ["Esc"], desc: "Cerrar paneles / Cancelar cuenta atrás" },
+      { keys: ["Esc × 2"], desc: "Descartar la toma en curso (en 4 segundos)" },
       { keys: ["Enter", "0"], desc: "Volver al inicio (Compás 1)" },
       { keys: ["←", "→"], desc: "Retroceder / Avanzar 1 compás (+Shift: 4)" },
     ],

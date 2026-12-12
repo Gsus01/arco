@@ -15,7 +15,7 @@
 .modal-card {
   width: 460px;
   max-width: 92vw;
-  background: #232428;
+  background: var(--bg-chrome);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   overflow: hidden;

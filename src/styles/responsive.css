@@ -10,6 +10,7 @@
 
 /* --- Safe areas (index.html sets viewport-fit=cover; Android draws edge-to-edge) --- */
 .app-shell {
+  container-type: inline-size;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
@@ -20,7 +21,7 @@
 }
 
 .statusbar {
-  height: calc(28px + env(safe-area-inset-bottom));
+  height: calc(34px + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
 }
 
@@ -119,6 +120,58 @@ input {
   color: #e0f2fe;
 }
 
+.fx-inspector.sheet .fx-output-footer {
+  padding: 3px 12px;
+}
+
+.fx-inspector.sheet .fx-output-footer .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+
+.fx-inspector.sheet .fx-listen {
+  background: var(--bg-control);
+  color: var(--play);
+}
+
+@media (max-height: 520px) and (min-width: 580px) {
+  .fx-inspector.sheet {
+    display: grid;
+    grid-template-columns: minmax(240px, 42%) 1fr;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    height: 96dvh;
+    max-height: 96dvh;
+  }
+
+  .fx-inspector.sheet .fx-rack-scroll {
+    grid-area: 1 / 2 / -1 / 3;
+    border-left: 1px solid var(--border-subtle);
+  }
+
+  .fx-sheet-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    overflow-y: auto;
+  }
+
+  .fx-inspector.sheet .fx-output-footer {
+    gap: 5px;
+  }
+
+  .fx-inspector.sheet .out-meter-label {
+    display: none;
+  }
+
+  .fx-reset-track-btn span {
+    display: none;
+  }
+
+  .fx-reset-track-btn {
+    justify-content: center;
+  }
+}
+
 /* --- Track options bottom sheet (compact headers; rendered in a portal) --- */
 .track-sheet-backdrop {
   position: fixed;
@@ -164,8 +217,17 @@ input {
 }
 
 .layout-compact .track-chip-row .track-fx-split {
-  flex: 1.3;
+  flex: 1;
+  min-width: 46px;
   margin-left: 0;
+}
+
+.layout-compact .track-chip-row .track-fx-label {
+  width: 100%;
+}
+
+.layout-compact .track-header-inner {
+  padding: 5px 8px;
 }
 
 /* --- Touch targets >= 44x44 px on any touch screen (phones and tablets) --- */
@@ -177,6 +239,7 @@ input {
     padding-bottom: 6px;
   }
 
+  .transport-group .seg-btn,
   .seg-btn,
   .standalone-btn,
   .icon-btn {
@@ -191,11 +254,11 @@ input {
   }
 
   .audio-pill {
-    height: 48px;
+    height: 50px;
   }
 
   .audio-config-btn {
-    height: 40px;
+    height: 44px;
     min-width: 44px;
   }
 
@@ -203,15 +266,7 @@ input {
     height: 44px;
   }
 
-  .track-row {
-    min-height: 148px;
-  }
-
-  .layout-compact .track-row {
-    min-height: 104px;
-  }
-
-  .track-chip,
+  .track-row .track-chip,
   .track-fx-power,
   .track-fx-label {
     min-width: 44px;
@@ -221,7 +276,7 @@ input {
   }
 
   .track-fx-split {
-    height: 44px;
+    height: 46px;
   }
 
   .track-video-badge {
@@ -239,6 +294,32 @@ input {
   .btn-primary,
   .btn-accent {
     min-height: 44px;
+  }
+
+  .btn-calibrate-full,
+  .btn-clear-profile,
+  .btn-cancel-capture,
+  .clip-reset-pill,
+  .preset-chip,
+  .btn-save-take,
+  .btn-discard-take {
+    min-height: 44px;
+  }
+
+  .fx-advanced summary {
+    min-height: 44px;
+    line-height: 26px;
+  }
+
+  .fx-card-header {
+    padding: 3px 8px;
+  }
+
+  .fx-master-power,
+  .fx-power-btn,
+  .fx-reset-track-btn {
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .switch-pill,
@@ -281,7 +362,18 @@ input {
   }
 
   .timeline-header-row {
-    height: 36px;
+    height: 46px;
+  }
+
+  .empty-record,
+  .follow-playhead,
+  .zoom-reset-chip {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .fader-group .studio-fader::-webkit-slider-thumb {
+    margin-top: -9px;
   }
 
   .add-track-dock-btn {
@@ -295,7 +387,7 @@ input {
   .view-mini-btn,
   .view-readout-btn {
     min-width: 44px;
-    height: 40px;
+    height: 44px;
   }
 
   .project-title-input {
@@ -431,25 +523,41 @@ input {
     display: none;
   }
 
-  .audio-config-btn span,
-  .fx-trigger-btn span {
-    display: none;
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "left" "right" "body" "status" "transport";
   }
 
-  .mini-vu-bar {
-    width: 34px;
-  }
-
+  .cb-left,
   .cb-right {
-    gap: 5px;
+    gap: 6px;
+    min-height: 0;
+    padding: 3px 8px;
+    background: var(--bg-chrome-bottom);
   }
 
   .cb-left {
-    gap: 6px;
+    border-bottom: none;
   }
 
-  .camera-split .metro-caret {
-    min-width: 28px;
+  .cb-right {
+    justify-content: space-between;
+  }
+
+  .cb-right .popover-anchor {
+    position: static;
+  }
+
+  .cb-right .popover-panel {
+    right: 8px;
+    max-width: calc(100% - 16px);
+    max-height: 65dvh;
+    overflow-y: auto;
+  }
+
+  .mini-vu-bar {
+    width: clamp(32px, 100vw - 325px, 110px);
   }
 
   .camera-pip-card {
@@ -458,8 +566,8 @@ input {
     bottom: 10px;
   }
 
-  .status-path {
-    font-size: 10.5px;
+  .status-left {
+    font-size: 11px;
   }
 }
 
@@ -482,5 +590,53 @@ input {
   .color-swatch {
     width: 28px;
     height: 28px;
+  }
+}
+
+@media (max-width: 380px) {
+  .audio-config-btn span,
+  .fx-trigger-btn span {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) and (max-height: 520px) {
+  .cb-center {
+    padding-top: 3px;
+    padding-bottom: calc(3px + env(safe-area-inset-bottom));
+  }
+
+  .cb-left,
+  .cb-right {
+    padding-block: 3px;
+  }
+
+  .popover-panel.camera-popover,
+  .popover-panel.metro-popover {
+    max-height: calc(100dvh - 74px);
+    overflow-y: auto;
+  }
+
+  .rec-hud {
+    width: max-content;
+    bottom: 4px;
+    padding-block: 3px;
+  }
+}
+
+/* CSS zoom can leave less room than the viewport breakpoint suggests. */
+@media (min-width: 900px) {
+  @container (max-width: 925px) {
+    .control-bar {
+      height: auto;
+      padding-block: 6px;
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .cb-center {
+      grid-row: 2;
+      grid-column: 1 / -1;
+      justify-content: center;
+    }
   }
 }

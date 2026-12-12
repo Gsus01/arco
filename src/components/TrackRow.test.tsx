@@ -21,14 +21,12 @@ it("keeps the desktop options in a body portal and dismisses them from outside",
         isRecordingThis={false}
         isSavingThis={false}
         anyRecording={false}
-        playheadSecs={0}
+        inaudible={false}
         visibleDuration={30}
         laneWidthPx={null}
         trackHeightPx={98}
         recordingDurationSecs={0}
         recordingPeaks={[]}
-        bpm={project.bpm}
-        beatsPerBar={project.beatsPerBar}
         onSelect={vi.fn()}
         onOpenTrackFx={vi.fn()}
         onOpenTakeVideo={vi.fn()}

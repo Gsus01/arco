@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Loader2, Mic, X } from "lucide-react";
+import { AlertTriangle, Loader2, Mic, X } from "lucide-react";
 import type { DenoisePatch } from "../../api";
 import type { DenoiseSettings } from "../../types";
 import { FxModuleCard } from "./FxModuleCard";
@@ -11,6 +11,7 @@ interface DenoisePanelProps {
   bypassed: boolean;
   processing: boolean;
   isRecordingSession: boolean;
+  activeTakeClippedSamples?: number;
   onUpdate: (patch: DenoisePatch) => void;
   onStrengthChange: (strength: number, trackId?: string | null) => void;
   onCaptureNoiseProfile: (trackId?: string | null) => Promise<void>;
@@ -25,6 +26,7 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
     bypassed,
     processing,
     isRecordingSession,
+    activeTakeClippedSamples = 0,
     onUpdate,
     onStrengthChange,
     onCaptureNoiseProfile,
@@ -39,9 +41,12 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
 
     useEffect(() => {
       return () => {
-        if (timerRef.current !== null) window.clearInterval(timerRef.current);
+        if (timerRef.current !== null) {
+          window.clearInterval(timerRef.current);
+          onCancelNoiseCapture();
+        }
       };
-    }, []);
+    }, [onCancelNoiseCapture]);
 
     useEffect(() => {
       if (bypassed && capturingTarget !== null) {
@@ -75,15 +80,68 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
     const hasNoiseProfile = Boolean(
       denoise.profileMeta && denoise.profileMeta.spectrumBands.length > 0
     );
+    const declipOn = Boolean(denoise.declipEnabled);
+    const declipStrength = denoise.declipStrength ?? 0.65;
+    const cardActive = denoise.enabled || declipOn;
+
+    const declipSection = (
+      <div className="declip-box">
+        <div className="popover-row">
+          <span>Reparar saturación (De-clip)</span>
+          <button
+            type="button"
+            data-testid="fx-declip-toggle"
+            className={`switch-pill ${declipOn ? "on" : ""}`}
+            onClick={() => onUpdate({ declipEnabled: !declipOn })}
+          >
+            {declipOn ? "ON" : "OFF"}
+          </button>
+        </div>
+        {declipOn && (
+          <label className="fx-slider-row">
+            <span>De-clip</span>
+            <input
+              type="range"
+              className="studio-fader"
+              min={0.1}
+              max={1.0}
+              step={0.05}
+              value={declipStrength}
+              onChange={(e) =>
+                onUpdate({
+                  declipEnabled: true,
+                  declipStrength: parseFloat(e.target.value),
+                })
+              }
+            />
+            <span className="fx-val">{Math.round(declipStrength * 100)}%</span>
+          </label>
+        )}
+        {activeTakeClippedSamples > 0 && (
+          <div className="declip-alert" data-testid="declip-alert">
+            <AlertTriangle size={12} aria-hidden="true" />
+            <span>
+              {activeTakeClippedSamples} muestras con posible saturación
+            </span>
+          </div>
+        )}
+      </div>
+    );
 
     return (
       <FxModuleCard
         title="Reducción de ruido"
         testId="fx-card-denoise"
-        enabled={denoise.enabled}
+        enabled={cardActive}
         bypassed={bypassed}
         loading={processing}
-        onToggleEnabled={() => onUpdate({ enabled: !denoise.enabled })}
+        badge={activeTakeClippedSamples ? "Saturación" : undefined}
+        onToggleEnabled={() =>
+          cardActive
+            ? onUpdate({ enabled: false, declipEnabled: false })
+            : onUpdate({ enabled: true })
+        }
+        footer={declipSection}
       >
         <NoiseSpectrumCanvas
           denoise={denoise}
@@ -100,6 +158,7 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
             min={0.1}
             max={1.0}
             step={0.05}
+            disabled={!denoise.enabled}
             value={denoise.strength}
             onChange={(e) =>
               onStrengthChange(parseFloat(e.target.value), targetId)
@@ -108,17 +167,11 @@ export const DenoisePanel: React.FC<DenoisePanelProps> = React.memo(
           <span className="fx-val">{Math.round(denoise.strength * 100)}%</span>
         </label>
 
-        <div className="popover-row">
-          <span>Filtro graves 150 Hz</span>
-          <button
-            className={`switch-pill ${denoise.highPassEnabled ? "on" : ""}`}
-            onClick={() =>
-              onUpdate({ highPassEnabled: !denoise.highPassEnabled })
-            }
-          >
-            {denoise.highPassEnabled ? "ON" : "OFF"}
+        {denoise.highPassEnabled && (
+          <button type="button" className="preset-chip" onClick={() => onUpdate({ highPassEnabled: false })}>
+            Quitar filtro antiguo de 150 Hz
           </button>
-        </div>
+        )}
 
         <div className="noise-actions-row">
           {isCapturingThis ? (

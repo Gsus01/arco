@@ -51,7 +51,12 @@ test.describe("Mobile / tablet touch layout", () => {
 
     const firstRow = page.getByTestId("track-row").first();
     await expect(firstRow.getByTestId("track-gain-slider")).toHaveCount(0);
-    await expect(firstRow.getByTestId("track-fx-btn")).toBeVisible();
+    const fx = firstRow.getByRole("button", { name: "Abrir FX de Violín I" });
+    await fx.tap();
+    await expect(page.getByTestId("fx-inspector-title")).toHaveText("FX · Violín I");
+    await page.getByRole("button", { name: "Desactivar FX de Violín I" }).tap();
+    await page.getByTestId("fx-close-btn").tap();
+    await expect(fx).toHaveAttribute("data-fx-state", "off");
 
     await firstRow.getByTestId("track-more-btn").click();
     const sheet = page.getByTestId("track-popover");
@@ -92,13 +97,22 @@ test.describe("Mobile / tablet touch layout", () => {
 
     const inspector = page.getByTestId("fx-inspector");
     await expect(inspector).toHaveAttribute("data-mode", "sheet");
-    await expect(page.getByRole("tab")).toHaveText(["Reverb", "Ruido", "EQ", "Compresor"]);
+    await expect(page.getByRole("tab")).toHaveText(["EQ", "Compresor", "Reverb", "Ruido"]);
+    await inspector.getByRole("button", { name: "Escuchar mezcla" }).click();
+    await expect(inspector.getByRole("button", { name: "Pausar mezcla" })).toBeVisible();
+    await page.getByLabel("Perfil de sonido").selectOption({ label: "Violín · Micro estridente" });
+    await expect(page.getByRole("slider", { name: "Zona" })).toHaveValue("4000");
+    await page.getByRole("button", { name: "Oír A" }).click();
+    await expect(page.getByRole("slider", { name: "Zona" })).toHaveValue("3600");
+    await page.getByRole("tab", { name: "Reverb" }).click();
     await expect(page.getByTestId("fx-card-reverb")).toBeVisible();
 
     await page.getByRole("tab", { name: "EQ" }).click();
     await expect(page.getByTestId("fx-card-eq")).toBeVisible();
     await expect(page.getByTestId("fx-card-reverb")).toHaveCount(0);
 
+    await inspector.getByRole("button", { name: "Pausar mezcla" }).click();
+    await inspector.getByRole("button", { name: "Volver al inicio" }).click();
     const sheetBox = (await inspector.boundingBox())!;
     expect(sheetBox.y + sheetBox.height).toBeGreaterThan(page.viewportSize()!.height - 2);
     await expectNoHorizontalOverflow(page);

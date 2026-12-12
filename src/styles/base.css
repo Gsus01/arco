@@ -34,6 +34,11 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
+:focus-visible {
+  outline: 2px solid var(--pan);
+  outline-offset: -2px;
+}
+
 button {
   cursor: pointer;
 }
@@ -96,9 +101,9 @@ button:disabled {
 }
 
 .seg-btn {
-  height: 28px;
+  height: 32px;
   min-width: 30px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -238,7 +243,7 @@ button:disabled {
   position: absolute;
   top: calc(100% + 7px);
   right: 0;
-  background: #242529;
+  background: var(--bg-chrome);
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
@@ -250,8 +255,17 @@ button:disabled {
   width: 274px;
 }
 
+.input-check {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .audio-popover {
   width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
 }
 
 .track-popover {

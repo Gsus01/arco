@@ -1,125 +1,59 @@
 import React, { useRef } from "react";
-import { useLayeredCanvas } from "./useLayeredCanvas";
+import { useTimelineCanvas } from "./useTimelineCanvas";
+import { barStride, seekTimelineAt } from "./timelineCanvas";
+import { formatTime } from "../utils/format";
 
 interface TimelineRulerProps {
   visibleDuration: number;
-  playheadSecs: number;
   bpm: number;
   beatsPerBar: number;
   isRecording: boolean;
   onSeek: (secs: number) => void;
 }
 
-function formatMiniTime(secs: number): string {
-  const m = Math.floor(secs / 60);
-  const s = Math.floor(secs % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
 export const TimelineRuler: React.FC<TimelineRulerProps> = ({
   visibleDuration,
-  playheadSecs,
   bpm,
   beatsPerBar,
   isRecording,
   onSeek,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
-
-  useLayeredCanvas(
-    canvasRef,
+  const canvasRef = useTimelineCanvas(
     (ctx, w, h) => {
-      ctx.fillStyle = "#1d1d20";
+      ctx.fillStyle = "#191f2a";
       ctx.fillRect(0, 0, w, h);
-
-      const secPerBeat = 60 / Math.max(20, bpm);
-      const secPerBar = secPerBeat * Math.max(1, beatsPerBar);
-      const pxPerBar = (secPerBar / visibleDuration) * w;
-      const labelEvery = pxPerBar < 26 ? 4 : pxPerBar < 48 ? 2 : 1;
-
-      ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-      let barIdx = 0;
-      for (let t = 0; t <= visibleDuration; t += secPerBar) {
-        const x = Math.round((t / visibleDuration) * w) + 0.5;
-        // Bar tick
-        ctx.strokeStyle = "rgba(255,255,255,0.24)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, h - 10);
-        ctx.lineTo(x, h);
-        ctx.stroke();
-
-        if (barIdx % labelEvery === 0) {
-          ctx.fillStyle = "rgba(255,255,255,0.68)";
-          const barLabel =
-            pxPerBar >= 150 ? `${barIdx + 1} (${formatMiniTime(t)})` : `${barIdx + 1}`;
-          ctx.fillText(barLabel, x + 4, 11);
+      const pxPerBeat = (60 / Math.max(20, bpm) / visibleDuration) * w;
+      const barSeconds = (60 / Math.max(20, bpm)) * Math.max(1, beatsPerBar);
+      const pxPerBar = pxPerBeat * Math.max(1, beatsPerBar);
+      const stride = barStride(pxPerBar, 10);
+      const labelEvery = barStride(pxPerBar, 55);
+      for (let bar = 0; bar * pxPerBar < w; bar += stride) {
+        const x = Math.round(bar * pxPerBar);
+        const labelled = bar % labelEvery === 0;
+        ctx.fillStyle = labelled ? "#596475" : "#374150";
+        ctx.fillRect(x, labelled ? 6 : h - 10, 1, labelled ? h - 6 : 10);
+        if (labelled) {
+          ctx.fillStyle = "#e3eaf5";
+          ctx.font = "600 12px system-ui";
+          ctx.fillText(String(bar + 1), x + 7, 15);
+          ctx.fillStyle = "#a0adbf";
+          ctx.font = "10px system-ui";
+          if (w - x >= 48) ctx.fillText(formatTime(bar * barSeconds), x + 7, 30);
         }
-
-        // Beat minor ticks (and beat numbers when zoomed in deeply)
-        if (pxPerBar >= 44) {
+        if (pxPerBeat >= 10) {
+          ctx.fillStyle = "#485363";
           for (let b = 1; b < beatsPerBar; b++) {
-            const bt = t + b * secPerBeat;
-            if (bt > visibleDuration) break;
-            const bx = Math.round((bt / visibleDuration) * w) + 0.5;
-            ctx.strokeStyle = "rgba(255,255,255,0.11)";
-            ctx.beginPath();
-            ctx.moveTo(bx, h - 6);
-            ctx.lineTo(bx, h);
-            ctx.stroke();
-
-            if (pxPerBar >= 165) {
-              ctx.fillStyle = "rgba(255,255,255,0.3)";
-              ctx.fillText(`${barIdx + 1}.${b + 1}`, bx + 3, 11);
-            }
-
-            // Half-beat subdivisions at very high zoom
-            if (pxPerBar >= 260) {
-              const halfX = Math.round(((bt - secPerBeat * 0.5) / visibleDuration) * w) + 0.5;
-              ctx.strokeStyle = "rgba(255,255,255,0.05)";
-              ctx.beginPath();
-              ctx.moveTo(halfX, h - 3);
-              ctx.lineTo(halfX, h);
-              ctx.stroke();
-            }
+            ctx.fillRect(Math.round(x + b * pxPerBeat), h - 5, 1, 5);
           }
         }
-        barIdx++;
       }
     },
-    [visibleDuration, bpm, beatsPerBar],
-    (ctx, w, h) => {
-      // Playhead cap triangle
-      if (playheadSecs >= 0) {
-        const px = (playheadSecs / visibleDuration) * w;
-        ctx.fillStyle = isRecording ? "#ef4444" : "#e5e7eb";
-        ctx.beginPath();
-        ctx.moveTo(px - 5, 2);
-        ctx.lineTo(px + 5, 2);
-        ctx.lineTo(px + 5, 10);
-        ctx.lineTo(px, 16);
-        ctx.lineTo(px - 5, 10);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.strokeStyle = isRecording ? "#ef4444" : "#e5e7eb";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(px, 15);
-        ctx.lineTo(px, h);
-        ctx.stroke();
-      }
-    },
-    [visibleDuration, playheadSecs, isRecording]
+    [visibleDuration, bpm, beatsPerBar]
   );
 
   const seekAtEvent = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (isRecording) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onSeek(ratio * visibleDuration);
+    if (!isRecording) seekTimelineAt(e.clientX, e.currentTarget, visibleDuration, onSeek);
   };
 
   return (
@@ -127,16 +61,16 @@ export const TimelineRuler: React.FC<TimelineRulerProps> = ({
       ref={canvasRef}
       className="timeline-ruler-canvas"
       onPointerDown={(e) => {
-        if (isRecording) return;
+        if (isRecording || !e.isPrimary || e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         draggingRef.current = true;
         seekAtEvent(e);
       }}
       onPointerMove={(e) => {
-        if (draggingRef.current) seekAtEvent(e);
+        if (e.isPrimary && draggingRef.current) seekAtEvent(e);
       }}
       onPointerUp={(e) => {
-        if (draggingRef.current) {
+        if (e.isPrimary && draggingRef.current) {
           e.currentTarget.releasePointerCapture(e.pointerId);
           draggingRef.current = false;
         }

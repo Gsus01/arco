@@ -1,7 +1,7 @@
 import React from "react";
 import { Square, Trash2 } from "lucide-react";
 import type { TransportMode } from "../types";
-import { formatTime } from "../utils/format";
+import { formatDbfs, formatTime, linearToDb } from "../utils/format";
 
 interface RecordingHudProps {
   mode: TransportMode;
@@ -10,6 +10,9 @@ interface RecordingHudProps {
   beat: number;
   beatsPerBar: number;
   recordingDurationSecs: number;
+  inputPeak: number;
+  inputClip: boolean;
+  confirmDiscard: boolean;
   onSave: () => void;
   onDiscard: () => void;
 }
@@ -22,15 +25,21 @@ export const RecordingHud: React.FC<RecordingHudProps> = React.memo(
     beat,
     beatsPerBar,
     recordingDurationSecs,
+    inputPeak,
+    inputClip,
+    confirmDiscard,
     onSave,
     onDiscard,
   }) => {
+    const peakDb = linearToDb(inputPeak);
+    const levelClass = inputClip || peakDb > -2 ? "hot" : peakDb > -6 ? "warm" : "ok";
+
     return (
       <div
         className={`rec-hud mode-${mode}`}
         data-testid="rec-hud"
-        role="status"
-        aria-live="polite"
+        role="group"
+        aria-label="Grabación"
       >
         <div className="rec-hud-status">
           {mode === "preDelay" && (
@@ -56,6 +65,9 @@ export const RecordingHud: React.FC<RecordingHudProps> = React.memo(
               <span className="rec-hud-val">
                 {bar}.{beat} · {formatTime(recordingDurationSecs)}
               </span>
+              <span className={`rec-hud-level ${levelClass}`}>
+                {inputClip ? "SAT" : formatDbfs(inputPeak)}
+              </span>
             </>
           )}
         </div>
@@ -70,12 +82,12 @@ export const RecordingHud: React.FC<RecordingHudProps> = React.memo(
             <span>Guardar</span>
           </button>
           <button
-            className="btn-discard-take"
+            className={confirmDiscard ? "btn-discard-take confirming" : "btn-discard-take"}
             data-testid="rec-hud-discard"
             onClick={onDiscard}
           >
             <Trash2 size={12} />
-            <span>Descartar</span>
+            <span aria-live="polite">{confirmDiscard ? "Confirmar descarte" : "Descartar"}</span>
           </button>
         </div>
       </div>

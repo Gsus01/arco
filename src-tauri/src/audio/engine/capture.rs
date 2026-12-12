@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::EngineShared;
 #[cfg(not(windows))]
-use crate::audio::{InputChannelMode, StreamingResampler, extract_channel};
+use crate::audio::{DcBlocker, InputChannelMode, StreamingResampler, extract_channel};
 use crate::error::{AppError, AppResult, lock_mutex};
 use crate::project::PROJECT_SAMPLE_RATE;
 
@@ -151,6 +151,17 @@ pub(crate) fn capture_noise_samples(
     shared: &EngineShared,
     duration_secs: f32,
 ) -> AppResult<Vec<f32>> {
+    // Only control threads take this lease. The audio callback never waits for it.
+    let _session = shared
+        .noise_session
+        .try_lock()
+        .map_err(|_| AppError::Audio("El micrófono está ocupado.".into()))?;
+    if lock_mutex(&shared.active_capture, "active_capture")?.is_some() {
+        return Err(AppError::Audio(
+            "Termina la toma antes de medir el ruido.".into(),
+        ));
+    }
+    super::transport::stop_playback(shared);
     shared.noise_capture_cancel.store(false, Ordering::Release);
     {
         let mut buf = lock_mutex(&shared.noise_capture_buf, "noise_capture_buf")?;
@@ -204,6 +215,7 @@ where
     T: cpal::SizedSample,
     f32: FromSample<T>,
 {
+    let mut dc_blocker = DcBlocker::new(in_sr);
     let mut resampler = StreamingResampler::new(in_sr, PROJECT_SAMPLE_RATE);
     let shared_err = Arc::clone(&shared);
     let stream = device
@@ -217,6 +229,7 @@ where
                 let mut peak = 0.0_f32;
                 let mut sq_sum = 0.0_f32;
                 let mut count = 0_u32;
+                let mut clip_hits = 0_u32;
                 let mut tmp = [0.0_f32; 8];
                 let ch = in_ch.min(tmp.len());
 
@@ -224,18 +237,24 @@ where
                     for (dst, &src) in tmp[..ch].iter_mut().zip(&frame[..ch]) {
                         *dst = f32::from_sample(src);
                     }
-                    let mono = extract_channel(&tmp[..ch], mode);
-                    let abs = mono.abs();
-                    if abs > peak {
-                        peak = abs;
+                    let raw_mono = extract_channel(&tmp[..ch], mode);
+                    let raw_abs = raw_mono.abs();
+                    if raw_abs >= 0.985 {
+                        clip_hits += 1;
                     }
-                    sq_sum += mono * mono;
+                    if raw_abs > peak {
+                        peak = raw_abs;
+                    }
+                    sq_sum += raw_mono * raw_mono;
                     count += 1;
-                    if capturing {
-                        resampler.push_sample(mono, |s| {
+                    let mono = dc_blocker.process(raw_mono);
+                    // Always advance the resampler so its filter/cubic history stays warm across
+                    // takes and never injects stale samples when capture turns on.
+                    resampler.push_sample(mono, |s| {
+                        if capturing {
                             let _ = prod.try_push(s);
-                        });
-                    }
+                        }
+                    });
                 }
                 let rms = if count > 0 {
                     (sq_sum / count as f32).sqrt()
@@ -244,12 +263,15 @@ where
                 };
                 shared
                     .input_peak_bits
-                    .store(peak.to_bits(), Ordering::Relaxed);
+                    .fetch_max(peak.to_bits(), Ordering::Relaxed);
                 shared
                     .input_rms_bits
                     .store(rms.to_bits(), Ordering::Relaxed);
-                if peak >= 0.98 {
+                if clip_hits > 0 {
                     shared.input_clip.store(true, Ordering::Relaxed);
+                    shared
+                        .input_clip_count
+                        .fetch_add(u64::from(clip_hits), Ordering::Relaxed);
                 }
             },
             move |err| super::report_stream_error(&shared_err, "Input", &err),

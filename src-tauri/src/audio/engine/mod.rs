@@ -25,6 +25,14 @@ use crate::project::{PROJECT_SAMPLE_RATE, Take};
 use self::capture::ActiveCapture;
 use self::device_thread::{DeviceThreadCmd, spawn_device_thread};
 
+#[derive(Default)]
+struct TrackExchange {
+    current: Arc<Vec<LoadedTrack>>,
+    retired: Option<Arc<Vec<LoadedTrack>>>,
+    spare: Vec<crate::audio::fx::chain::TrackDspState>,
+    layout_changed: bool,
+}
+
 pub(crate) struct EngineShared {
     pub(crate) mode: AtomicU8,
     pub(crate) playhead: AtomicI64,
@@ -40,45 +48,36 @@ pub(crate) struct EngineShared {
     pub(crate) metronome_enabled: AtomicBool,
     pub(crate) metronome_volume_x1000: AtomicU32,
 
-    pub(crate) fx_bypass: AtomicBool,
-    pub(crate) reverb_enabled: AtomicBool,
-    pub(crate) reverb_mix_x1000: AtomicU32,
-    pub(crate) reverb_room_x1000: AtomicU32,
-    pub(crate) reverb_damp_x1000: AtomicU32,
+    pub(crate) master_fx: Mutex<MasterFxParams>,
     pub(crate) reverb_reset: AtomicBool,
-
-    pub(crate) master_eq_enabled: AtomicBool,
-    pub(crate) master_eq_low_bits: AtomicU32,
-    pub(crate) master_eq_mid_bits: AtomicU32,
-    pub(crate) master_eq_high_bits: AtomicU32,
-
-    pub(crate) master_comp_enabled: AtomicBool,
-    pub(crate) master_comp_amount_bits: AtomicU32,
-    pub(crate) master_comp_makeup_bits: AtomicU32,
 
     pub(crate) input_channel_mode: AtomicU8,
     pub(crate) input_peak_bits: AtomicU32,
     pub(crate) input_rms_bits: AtomicU32,
     pub(crate) input_clip: AtomicBool,
+    pub(crate) input_clip_count: AtomicU64,
     pub(crate) output_peak_l_bits: AtomicU32,
     pub(crate) output_peak_r_bits: AtomicU32,
     pub(crate) track_gr_bits: AtomicU32,
+    pub(crate) guard_gr_bits: AtomicU32,
     pub(crate) master_gr_bits: AtomicU32,
 
     pub(crate) recording_samples: AtomicU64,
     pub(crate) total_duration_samples: AtomicU64,
 
     pub(crate) tracks_version: AtomicU64,
-    pub(crate) tracks: Mutex<Arc<Vec<LoadedTrack>>>,
+    tracks: Mutex<TrackExchange>,
     pub(crate) selected_track_id: Mutex<Option<String>>,
     pub(crate) selected_track_version: AtomicU64,
     pub(crate) recording_track_id: Mutex<Option<String>>,
     pub(crate) active_capture: Mutex<Option<ActiveCapture>>,
+    noise_session: Mutex<()>,
     pub(crate) noise_capture_buf: Mutex<Vec<f32>>,
 
     /// Set by stream error callbacks when the device vanished (headset unplugged, AAudio
     /// route lost) so the controller thread rebuilds the streams.
     pub(crate) streams_lost: AtomicBool,
+    pub(crate) raw_active: AtomicBool,
     /// True while a capture stream is open: recording without one would save silence.
     pub(crate) input_active: AtomicBool,
     /// Streams were released because the app went to the background (mobile `onPause`).
@@ -100,9 +99,6 @@ pub(crate) fn report_stream_error(shared: &EngineShared, label: &str, err: &cpal
 
 impl EngineShared {
     pub(crate) fn new() -> Self {
-        let def_rev = ReverbSettings::default();
-        let def_eq = EqSettings::default();
-        let def_comp = CompressorSettings::default();
         Self {
             mode: AtomicU8::new(TransportMode::Stopped as u8),
             playhead: AtomicI64::new(0),
@@ -116,40 +112,52 @@ impl EngineShared {
             count_in_bars: AtomicU8::new(1),
             metronome_enabled: AtomicBool::new(true),
             metronome_volume_x1000: AtomicU32::new(700),
-            fx_bypass: AtomicBool::new(false),
-            reverb_enabled: AtomicBool::new(def_rev.enabled),
-            reverb_mix_x1000: AtomicU32::new((def_rev.mix * 1000.0) as u32),
-            reverb_room_x1000: AtomicU32::new((def_rev.room_size * 1000.0) as u32),
-            reverb_damp_x1000: AtomicU32::new((def_rev.damping * 1000.0) as u32),
+            master_fx: Mutex::new(MasterFxParams::default()),
             reverb_reset: AtomicBool::new(false),
-            master_eq_enabled: AtomicBool::new(def_eq.enabled),
-            master_eq_low_bits: AtomicU32::new(def_eq.low_db.to_bits()),
-            master_eq_mid_bits: AtomicU32::new(def_eq.mid_db.to_bits()),
-            master_eq_high_bits: AtomicU32::new(def_eq.high_db.to_bits()),
-            master_comp_enabled: AtomicBool::new(def_comp.enabled),
-            master_comp_amount_bits: AtomicU32::new(def_comp.amount.to_bits()),
-            master_comp_makeup_bits: AtomicU32::new(def_comp.makeup_db.to_bits()),
             input_channel_mode: AtomicU8::new(InputChannelMode::MonoCh1.to_u8()),
             input_peak_bits: AtomicU32::new(0),
             input_rms_bits: AtomicU32::new(0),
             input_clip: AtomicBool::new(false),
+            input_clip_count: AtomicU64::new(0),
             output_peak_l_bits: AtomicU32::new(0),
             output_peak_r_bits: AtomicU32::new(0),
             track_gr_bits: AtomicU32::new(0),
+            guard_gr_bits: AtomicU32::new(0),
             master_gr_bits: AtomicU32::new(0),
             recording_samples: AtomicU64::new(0),
             total_duration_samples: AtomicU64::new(0),
             tracks_version: AtomicU64::new(0),
-            tracks: Mutex::new(Arc::new(Vec::new())),
+            tracks: Mutex::default(),
             selected_track_id: Mutex::new(None),
             selected_track_version: AtomicU64::new(0),
             recording_track_id: Mutex::new(None),
             active_capture: Mutex::new(None),
+            noise_session: Mutex::new(()),
             noise_capture_buf: Mutex::new(Vec::new()),
             streams_lost: AtomicBool::new(false),
+            raw_active: AtomicBool::new(false),
             input_active: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn publish_tracks(&self, tracks: Vec<LoadedTrack>) {
+        let mut slot = lock_mutex_or_recover(&self.tracks);
+        slot.retired = None;
+        if slot
+            .current
+            .iter()
+            .map(|t| &t.id)
+            .ne(tracks.iter().map(|t| &t.id))
+        {
+            slot.spare =
+                crate::audio::fx::chain::MixChain::prepare_tracks(PROJECT_SAMPLE_RATE, &tracks);
+            slot.layout_changed = true;
+        } else if !slot.layout_changed {
+            slot.spare.clear();
+        }
+        slot.current = Arc::new(tracks);
+        self.tracks_version.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn bpm(&self) -> f32 {
@@ -162,29 +170,6 @@ impl EngineShared {
             beats_per_bar: self.beats_per_bar.load(Ordering::Relaxed).max(1),
             sample_rate: PROJECT_SAMPLE_RATE,
             volume: self.metronome_volume_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-        }
-    }
-
-    pub(crate) fn master_fx_params(&self) -> MasterFxParams {
-        MasterFxParams {
-            bypass: self.fx_bypass.load(Ordering::Relaxed),
-            reverb: ReverbSettings {
-                enabled: self.reverb_enabled.load(Ordering::Relaxed),
-                mix: self.reverb_mix_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-                room_size: self.reverb_room_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-                damping: self.reverb_damp_x1000.load(Ordering::Relaxed) as f32 / 1000.0,
-            },
-            eq: EqSettings {
-                enabled: self.master_eq_enabled.load(Ordering::Relaxed),
-                low_db: f32::from_bits(self.master_eq_low_bits.load(Ordering::Relaxed)),
-                mid_db: f32::from_bits(self.master_eq_mid_bits.load(Ordering::Relaxed)),
-                high_db: f32::from_bits(self.master_eq_high_bits.load(Ordering::Relaxed)),
-            },
-            compressor: CompressorSettings {
-                enabled: self.master_comp_enabled.load(Ordering::Relaxed),
-                amount: f32::from_bits(self.master_comp_amount_bits.load(Ordering::Relaxed)),
-                makeup_db: f32::from_bits(self.master_comp_makeup_bits.load(Ordering::Relaxed)),
-            },
         }
     }
 }
@@ -288,9 +273,7 @@ impl AudioEngine {
         self.shared
             .total_duration_samples
             .store(max_len, Ordering::Relaxed);
-        let mut guard = lock_mutex_or_recover(&self.shared.tracks);
-        *guard = Arc::new(tracks);
-        self.shared.tracks_version.fetch_add(1, Ordering::Release);
+        self.shared.publish_tracks(tracks);
     }
 
     pub fn seek_samples(&self, sample_pos: i64) {
@@ -319,7 +302,6 @@ impl AudioEngine {
 
     pub fn capture_noise_samples(&self, duration_secs: f32) -> AppResult<Vec<f32>> {
         self.ensure_input_active()?;
-        self.stop_playback();
         capture::capture_noise_samples(&self.shared, duration_secs)
     }
 
@@ -403,6 +385,7 @@ impl AudioEngine {
 
     pub fn reset_input_clip(&self) {
         self.shared.input_clip.store(false, Ordering::Relaxed);
+        self.shared.input_clip_count.store(0, Ordering::Relaxed);
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {

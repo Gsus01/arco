@@ -9,10 +9,11 @@ export const ReverbDecaySvg: React.FC<ReverbDecaySvgProps> = ({ reverb }) => {
   const W = 264;
   const H = 56;
   const baseY = H - 6;
-  const preX = 24; // 20 ms pre-delay marker
-  const decayWidth = 55 + reverb.roomSize * 180;
-  const peakH = 12 + (reverb.mix / 0.65) * 32;
-  const approxRt60 = (0.45 + reverb.roomSize * 2.15).toFixed(1);
+  const preMs = reverb.preDelayMs || Math.round(6 + reverb.roomSize * 22);
+  const preX = Math.round(14 + (preMs / 60) * 32);
+  const decayWidth = 50 + reverb.roomSize * 172;
+  const peakH = 12 + (reverb.mix / 0.7) * 32;
+  const approxRt60 = (0.40 + Math.pow(reverb.roomSize, 1.5) * 3.2).toFixed(1);
 
   // Build smooth exponential decay polygon
   const pts: string[] = [`M ${preX} ${baseY}`];
@@ -64,7 +65,7 @@ export const ReverbDecaySvg: React.FC<ReverbDecaySvgProps> = ({ reverb }) => {
           fontSize="9"
           fontFamily="ui-monospace, monospace"
         >
-          RT60 ~{approxRt60} s · pre 20ms
+          RT60 ~{approxRt60} s · pre {preMs}ms
         </text>
       </svg>
     </div>

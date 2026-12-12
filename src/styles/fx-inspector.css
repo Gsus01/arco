@@ -23,7 +23,7 @@
 .fx-inspector {
   display: flex;
   flex-direction: column;
-  background: #1f2024;
+  background: var(--bg-header);
   overflow: hidden;
   position: relative;
 }
@@ -127,7 +127,7 @@
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border-seam);
-  background: #25262b;
+  background: var(--bg-chrome);
   flex-shrink: 0;
 }
 
@@ -140,6 +140,7 @@
 }
 
 .fx-title-wrap {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -150,6 +151,9 @@
 }
 
 .fx-inspector-title {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   font-size: 12.5px;
   font-weight: 650;
   letter-spacing: 0.01em;
@@ -207,6 +211,55 @@
   flex-shrink: 0;
 }
 
+.fx-sounds {
+  display: flex;
+  padding: 9px 10px;
+  gap: 7px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.fx-sounds select {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  height: auto;
+  min-height: 31px;
+}
+
+.fx-sounds .preset-chip {
+  color: var(--play);
+  padding-inline: 10px;
+}
+
+.fx-guard {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--solo);
+}
+
+.fx-subtitle, .fx-advanced summary {
+  padding-top: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.fx-advanced summary {
+  cursor: pointer;
+}
+
+.fx-advanced label {
+  margin-top: 8px;
+}
+
+.fx-advanced p {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
 .fx-rack-scroll {
   flex: 1;
   min-height: 0;
@@ -220,7 +273,7 @@
 
 .fx-cards-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   align-items: start;
 }
@@ -252,7 +305,7 @@
 
 /* Modular FX Card */
 .fx-card {
-  background: #25262b;
+  background: var(--bg-chrome);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   overflow: hidden;
@@ -268,7 +321,8 @@
 }
 
 .fx-card-header {
-  height: 32px;
+  min-height: 34px;
+  gap: 7px;
   padding: 0 10px;
   display: flex;
   align-items: center;
@@ -282,6 +336,11 @@
 }
 
 .fx-card-left {
+  flex: 1;
+  align-self: stretch;
+  background: none;
+  border: none;
+  padding: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -345,6 +404,7 @@
 }
 
 .fx-card-chevron {
+  margin-left: auto;
   color: var(--text-dim);
   display: inline-flex;
 }
@@ -361,9 +421,38 @@
   transition: opacity 0.14s;
 }
 
-.fx-card-body.locked {
+.fx-card-body.locked,
+.fx-card-footer.locked {
   opacity: 0.42;
   pointer-events: none;
+}
+
+.fx-card-footer {
+  border: none;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0 10px 10px;
+}
+
+.declip-box {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.declip-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 /* FX Presets */
@@ -394,19 +483,10 @@
   color: #e0f2fe;
 }
 
-.preset-row.five-col {
-  grid-template-columns: repeat(5, 1fr);
-}
-
-.preset-row.five-col .preset-chip {
-  padding: 4px 2px;
-  font-size: 10.5px;
-}
-
 /* FX Visualizers (EQ curve, Noise Spectrum, Reverb decay) */
 .fx-viz-box {
   position: relative;
-  background: #121316;
+  background: var(--bg-recessed);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
   overflow: hidden;
@@ -460,7 +540,7 @@
 
 .fx-slider-row {
   display: grid;
-  grid-template-columns: 64px 1fr 48px;
+  grid-template-columns: 73px minmax(0, 1fr) 56px;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -543,7 +623,7 @@
   gap: 7px;
   padding: 5px 8px;
   border-radius: 5px;
-  background: #121316;
+  background: var(--bg-recessed);
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
@@ -556,7 +636,7 @@
 .gr-track {
   height: 6px;
   border-radius: 3px;
-  background: #232429;
+  background: #202835;
   overflow: hidden;
   display: flex;
   justify-content: flex-end;
@@ -579,7 +659,7 @@
 .fx-output-footer {
   padding: 8px 14px 8px 12px;
   border-top: 1px solid var(--border-seam);
-  background: #1b1c1f;
+  background: var(--bg-header);
   display: flex;
   align-items: center;
   gap: 10px;

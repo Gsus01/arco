@@ -10,6 +10,7 @@ import type {
   FxProcessingEvent,
   Project,
   ProjectEntry,
+  ProjectSaveError,
   TelemetrySnapshot,
   VideoExportSummary,
   WorkspaceState,
@@ -23,6 +24,7 @@ import {
 
 export const tauriBackend: ArcoApi = {
   getWorkspaceState: () => invoke<WorkspaceState>("get_workspace_state"),
+  retryProjectSave: () => invoke<void>("retry_project_save"),
   setSelectedTrack: (trackId) => invoke<void>("set_selected_track", { trackId }),
   listDevices: () => invoke<AudioDeviceList>("list_devices"),
   setAudioConfig: (config) => invoke<AudioConfig>("set_audio_config", { config }),
@@ -114,4 +116,6 @@ export const tauriBackend: ArcoApi = {
     listen<ExportProgressEvent>("arco:export-progress", (ev) => cb(ev.payload)),
   onFxProcessing: (cb) =>
     listen<FxProcessingEvent>("arco:fx-processing", (ev) => cb(ev.payload)),
+  onSaveError: (cb) =>
+    listen<ProjectSaveError>("arco:save-error", (ev) => cb(ev.payload)),
 };

@@ -17,12 +17,16 @@ pub struct TelemetrySnapshot {
     pub beat: u8,
     pub beat_fraction: f32,
     pub pre_delay_remaining_ms: u32,
+    pub input_active: bool,
+    pub raw_active: bool,
     pub input_peak: f32,
     pub input_rms: f32,
     pub input_clip: bool,
+    pub input_clip_count: u64,
     pub output_peak_l: f32,
     pub output_peak_r: f32,
     pub track_gr_db: f32,
+    pub guard_gr_db: f32,
     pub master_gr_db: f32,
     pub recording_track_id: Option<String>,
     pub recording_duration_secs: f64,
@@ -50,9 +54,10 @@ pub(crate) fn build_telemetry(shared: &EngineShared) -> TelemetrySnapshot {
     let pre_delay_remaining_ms =
         ((pre_rem_samples as f64 / PROJECT_SAMPLE_RATE as f64) * 1000.0).ceil() as u32;
 
-    let input_peak = f32::from_bits(shared.input_peak_bits.load(Ordering::Relaxed));
+    let input_peak = f32::from_bits(shared.input_peak_bits.swap(0, Ordering::Relaxed));
     let input_rms = f32::from_bits(shared.input_rms_bits.load(Ordering::Relaxed));
     let input_clip = shared.input_clip.load(Ordering::Relaxed);
+    let input_clip_count = shared.input_clip_count.load(Ordering::Relaxed);
     let output_peak_l = f32::from_bits(shared.output_peak_l_bits.load(Ordering::Relaxed));
     let output_peak_r = f32::from_bits(shared.output_peak_r_bits.load(Ordering::Relaxed));
     let track_gr_db = f32::from_bits(shared.track_gr_bits.load(Ordering::Relaxed));
@@ -79,12 +84,16 @@ pub(crate) fn build_telemetry(shared: &EngineShared) -> TelemetrySnapshot {
         beat: mpos.beat,
         beat_fraction: mpos.beat_fraction,
         pre_delay_remaining_ms,
+        input_active: shared.input_active.load(Ordering::Acquire),
+        raw_active: shared.raw_active.load(Ordering::Acquire),
         input_peak,
         input_rms,
         input_clip,
+        input_clip_count,
         output_peak_l,
         output_peak_r,
         track_gr_db,
+        guard_gr_db: f32::from_bits(shared.guard_gr_bits.load(Ordering::Relaxed)),
         master_gr_db,
         recording_track_id,
         recording_duration_secs: rec_samples as f64 / PROJECT_SAMPLE_RATE as f64,

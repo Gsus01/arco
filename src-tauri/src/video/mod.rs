@@ -106,8 +106,7 @@ pub struct AndroidRenderSpec {
 /// Ensures a take file name stays strictly inside `takes/` (no path traversal or separators).
 pub fn is_safe_take_file_name(name: &str) -> bool {
     !name.is_empty()
-        && !name.contains('/')
-        && !name.contains('\\')
+        && !name.contains(['/', '\\', ':', '\0'])
         && !name.contains("..")
         && !name.starts_with('.')
 }

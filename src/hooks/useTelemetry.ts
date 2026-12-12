@@ -16,12 +16,16 @@ export const INITIAL_TELEMETRY: TelemetrySnapshot = {
   beat: 1,
   beatFraction: 0,
   preDelayRemainingMs: 0,
+  inputActive: false,
+  rawActive: false,
   inputPeak: 0,
   inputRms: 0,
   inputClip: false,
+  inputClipCount: 0,
   outputPeakL: 0,
   outputPeakR: 0,
   trackGrDb: 0,
+  guardGrDb: 0,
   masterGrDb: 0,
   recordingTrackId: null,
   recordingDurationSecs: 0,
@@ -34,7 +38,6 @@ export function useTelemetry() {
   const [processingDenoise, setProcessingDenoise] = useState(false);
 
   const telemetryRef = useRef<TelemetrySnapshot>(INITIAL_TELEMETRY);
-  telemetryRef.current = telemetry;
   const lastLiveRecRef = useRef<SavingTakeState | null>(null);
 
   useEffect(() => {
@@ -44,6 +47,7 @@ export function useTelemetry() {
 
     api
       .onTelemetry((snap) => {
+        if (disposed) return;
         if (snap.mode === "recording" && snap.recordingTrackId) {
           lastLiveRecRef.current = {
             trackId: snap.recordingTrackId,
@@ -61,7 +65,7 @@ export function useTelemetry() {
 
     api
       .onFxProcessing((ev) => {
-        setProcessingDenoise(ev.busy);
+        if (!disposed) setProcessingDenoise(ev.busy);
       })
       .then((fn) => {
         if (disposed) fn();
